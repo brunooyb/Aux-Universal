@@ -1,6 +1,9 @@
 //! A player's own shuffle and repeat buttons, found and pressed the way a screen reader does it
 //! (UI Automation). For players that don't offer the two through Windows' media controls.
 
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
@@ -66,6 +69,31 @@ fn spotifast_repeat(name: &str) -> Option<u8> {
     }
 }
 
+fn saved_repeat(settings: &str) -> Option<u8> {
+    let value = settings.split_once("\"repeat\": \"")?.1;
+    ["off\"", "all\"", "one\""].iter().position(|v| value.starts_with(v)).map(|i| i as u8)
+}
+
+/// BitChord's button doesn't tell its state, but its settings file does. That is saved while its
+/// window draws, 30 seconds apart at the least: until then, presses are counted from there.
+// shortcut: a change made in BitChord itself shows once it is saved; read its button if it ever tells.
+fn bitchord_repeat(pids: &[u32], pressed: bool) -> Option<u8> {
+    static PRESSED: Mutex<Option<(SystemTime, u8)>> = Mutex::new(None);
+    let exe = pids.iter().find_map(|&p| crate::engine::exe_path(p))?;
+    let file = std::path::Path::new(&exe).parent()?.join("data").join("app.ron");
+    let at = std::fs::metadata(&file).ok()?.modified().ok()?;
+    let mut last = PRESSED.lock().ok()?;
+    let mut state = match *last {
+        Some((when, state)) if at < when + Duration::from_secs(1) => state,
+        _ => saved_repeat(&std::fs::read_to_string(&file).ok()?)?,
+    };
+    if pressed {
+        state = (state + 1) % 3;
+        *last = Some((SystemTime::now(), state));
+    }
+    Some(state)
+}
+
 fn windows_of(pids: &[u32]) -> Vec<HWND> {
     unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
         unsafe {
@@ -120,6 +148,8 @@ fn look_in(pids: &[u32], exes: &[String], wanted: Option<Kind>) -> windows::core
         // Of a player that hangs: Windows' own limit is many seconds.
         uia.SetConnectionTimeout(1000)?;
         uia.SetTransactionTimeout(1000)?;
+        // A press would otherwise bring the player to the front, which closes the flyout.
+        uia.SetAutoSetFocus(false)?;
         let kind = |id: UIA_CONTROLTYPE_ID| uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(id.0));
         let buttons = uia.CreateOrCondition(&kind(UIA_ButtonControlTypeId)?, &kind(UIA_CheckBoxControlTypeId)?)?;
         // The names come along with the search, instead of one question to the player for each.
@@ -138,12 +168,16 @@ fn look_in(pids: &[u32], exes: &[String], wanted: Option<Kind>) -> windows::core
             let pressed = target.is_some_and(press);
             if pressed {
                 // The player shows the change with its next frame.
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(200));
             }
             let button = |e: &IUIAutomationElement| Button { state: state(e) };
             let mut found = Found { shuffle: shuffle.map(button), repeat: repeat.map(button) };
-            if let (Some(b), Some(e)) = (&mut found.repeat, repeat.filter(|_| exes.iter().any(|x| x == "spotifast"))) {
-                b.state = b.state.or_else(|| spotifast_repeat(&e.CurrentName().ok()?.to_string()));
+            if let (Some(b), Some(e)) = (&mut found.repeat, repeat) {
+                b.state = b.state.or_else(|| match exes.first()?.as_str() {
+                    "spotifast" => spotifast_repeat(&e.CurrentName().ok()?.to_string()),
+                    "bitchord" => bitchord_repeat(pids, pressed && wanted == Some(Kind::Repeat)),
+                    _ => None,
+                });
             }
             return Ok((found, pressed));
         }
@@ -173,6 +207,13 @@ mod tests {
     #[test]
     fn reads_spotifasts_repeat() {
         assert_eq!(["Repetir", "Repeat one", "Desactivar repetición", "Wiederholen"].map(spotifast_repeat), [Some(0), Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn reads_bitchords_repeat() {
+        let of = |v: &str| saved_repeat(&format!("{{\n    \"volume\": \"1\",\n    \"repeat\": \"{v}\",\n}}"));
+        assert_eq!(["off", "all", "one", "other"].map(of), [Some(0), Some(1), Some(2), None]);
+        assert_eq!(saved_repeat("{}"), None);
     }
 
     #[test]

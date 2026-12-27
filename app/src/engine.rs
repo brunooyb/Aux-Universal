@@ -591,6 +591,10 @@ fn with_process<T>(pid: u32, f: impl FnOnce(HANDLE) -> Option<T>) -> Option<T> {
     }
 }
 
+pub fn exe_path(pid: u32) -> Option<String> {
+    with_process(pid, image_path)
+}
+
 fn image_path(h: HANDLE) -> Option<String> {
     let mut buf = vec![0u16; 32768];
     let mut len = buf.len() as u32;

@@ -3,6 +3,11 @@
 Los cambios de Aux anteriores a este fork están en
 [su historial](https://github.com/ahizechi/Aux/blob/main/CHANGELOG.md).
 
+## [1.0.1]
+
+- Repetir muestra en color el modo activo de BitChord portable.
+- El panel ya no se cierra al pulsar aleatorio o repetir en reproductores que no los ofrecen a Windows.
+
 ## [1.0.0]
 
 Primera versión de Aux Universal, basada en Aux (código entre 0.4.1 y 0.5.0, más el cristal oscuro de 0.5.1).

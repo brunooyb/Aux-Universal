@@ -1,6 +1,6 @@
 [package]
 name = "auxplayer"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Taskbar widget that controls any player through Windows' media controls"
 license = "MIT"

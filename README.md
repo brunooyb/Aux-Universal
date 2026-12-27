@@ -38,7 +38,7 @@ Windows puede mostrar un aviso; la suma SHA-256 está junto a la descarga. Clic 
 |---|---|---|
 | Spotify | Sí | Sí |
 | Spotifast | Sí | Sí, después de que haya sonado algo |
-| BitChord | Mezcla la cola, sin mostrar estado | Sí, sin mostrar el modo |
+| BitChord portable | Mezcla la cola una vez: no tiene encendido ni apagado | Sí, muestra el modo; si lo cambias en BitChord, puede tardar en verse |
 | Navegador | No | Repite la canción, si la página permite adelantar |
 | Otros | Si lo ofrecen a Windows o tienen un botón reconocible junto a anterior/siguiente | Igual, o repite la canción |
 
@@ -48,7 +48,7 @@ mitad de una canción o si adelantas desde el reproductor.
 ## Privacidad
 
 No se conecta a internet ni recopila nada. Lee lo que los reproductores comparten con Windows y, con el panel abierto,
-busca los botones aleatorio y repetir en la ventana del reproductor (nunca en navegadores). Con **Cristal**, toma una
+busca los botones aleatorio y repetir en la ventana del reproductor (nunca en navegadores). De BitChord lee también el modo de repetir en su archivo de ajustes. Con **Cristal**, toma una
 imagen del escritorio al abrir el panel, que queda solo en memoria. Guarda los ajustes en el registro.
 
 ## Rendimiento
