@@ -1,16 +1,18 @@
 # Aux Universal
 
+![Tu música, en la barra de tareas: el panel abierto y el reproductor en la barra](docs/images/promo-barra.png)
+
+**[Descargar la última versión](https://github.com/brunooyb/Aux-Universal/releases/latest)** · Windows 11 · Gratis y de código abierto
+
 Un reproductor pequeño en la barra de tareas de Windows 11 que controla **cualquier reproductor**: Spotify, Spotifast,
 BitChord, el navegador y todo lo que aparezca en los controles multimedia de Windows.
 
 *English: a fork of [Aux](https://github.com/ahizechi/Aux) that controls any player through Windows' media controls
 instead of Spotify only. No account, no network access. The interface is in Spanish.*
 
-![El reproductor en la barra de tareas](docs/images/barra.png)
+![Un panel, todos tus reproductores: la lista de reproductores abiertos](docs/images/promo-reproductores.png)
 
-| Negro (AMOLED) | Cristal y color de portada | Ajustes |
-|---|---|---|
-| ![Panel negro](docs/images/panel.png) | ![Panel de cristal](docs/images/cristal.png) | ![Ajustes](docs/images/ajustes.png) |
+![Hazlo tuyo: temas negro, cristal con color de portada y claro](docs/images/promo-temas.png)
 
 **Fork no oficial de [Aux](https://github.com/ahizechi/Aux), de [ahizechi](https://github.com/ahizechi)**, autor del
 diseño y de la mayor parte de la interfaz. Si solo usas Spotify, el original tiene además tus playlists y buscador.
@@ -27,6 +29,8 @@ diseño y de la mayor parte de la interfaz. Si solo usas Spotify, el original ti
 
 Necesitas Windows 11. Descarga el `.exe` de **Releases**, guárdalo donde quieras y ábrelo. No está firmado, así que
 Windows puede mostrar un aviso; la suma SHA-256 está junto a la descarga. Clic derecho en el reproductor para salir.
+
+![Ajustes: tema, color, cristal e inicio con Windows](docs/images/ajustes.png)
 
 ## Aleatorio y repetir
 
