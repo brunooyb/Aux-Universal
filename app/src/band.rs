@@ -25,16 +25,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::{self, rect, Align, Font, Gfx, Icon, Paint, Rgb, Surface};
 use crate::panel::Playing;
-use crate::store::LastPlayed;
 
-pub const CLASS: PCWSTR = w!("AuxBand");
+pub const CLASS: PCWSTR = w!("AuxUniversalBand");
 /// The widget is flat (the approved design, widget B): no box of its own, a faint lift under the
 /// pointer, and a solid chip while dragged. These are its sizes in layout units.
 const ART: f32 = 32.0;
 const CHIP_H: f32 = 40.0;
 const CHIP_SONG: f32 = 244.0;
-/// The last playlist, with one play button.
-const CHIP_RESUME: f32 = 212.0;
 /// Nothing to show but a note and one line.
 const CHIP_IDLE: f32 = 172.0;
 /// Room on each side of the chip for the drag shadow.
@@ -60,12 +57,10 @@ pub enum Hit {
     Prev,
     Toggle,
     Next,
-    /// Starts the last playlist again (when nothing is playing).
-    Resume,
 }
 
 impl Hit {
-    pub const ALL: [Hit; 5] = [Hit::Open, Hit::Prev, Hit::Toggle, Hit::Next, Hit::Resume];
+    pub const ALL: [Hit; 4] = [Hit::Open, Hit::Prev, Hit::Toggle, Hit::Next];
 
     /// Its id for screen readers.
     pub fn child_id(self) -> i32 {
@@ -78,9 +73,7 @@ impl Hit {
 pub enum Mode {
     /// The song playing or paused, with previous, play/pause and next.
     Song,
-    /// Nothing playing: the last playlist, with a play button that starts it again.
-    Resume,
-    /// Nothing playing and nothing to start again (signed out, or nothing played yet).
+    /// Nothing playing.
     #[default]
     Idle,
 }
@@ -92,32 +85,16 @@ pub struct Shown {
     pub title: String,
     pub sub: String,
     pub img: String,
-    /// The last playlist is Liked Songs: a heart stands for the cover it doesn't have.
-    pub liked: bool,
 }
 
-/// What to show for the player's state, the last playlist and whether there is a sign-in.
-pub fn shown(now: &Playing, last: Option<&LastPlayed>, signed_out: bool) -> Shown {
-    if now.active && !now.name.is_empty() {
-        let sub = if now.artists.is_empty() { "Spotify".to_string() } else { now.artists.clone() };
-        return Shown { mode: Mode::Song, title: now.name.clone(), sub, img: now.img.clone(), liked: false };
+/// What to show for the player's state; `player` is the controlled program's name.
+pub fn shown(now: &Playing, player: &str) -> Shown {
+    if !now.active {
+        return Shown { title: "Nada sonando".to_string(), ..Shown::default() };
     }
-    match last {
-        Some(l) if !signed_out => {
-            let liked = crate::panel::is_liked(&l.uri);
-            Shown { mode: Mode::Resume, title: l.name.clone(), sub: "Last played".to_string(), img: l.img.clone(), liked }
-        }
-        _ => Shown {
-            mode: Mode::Idle,
-            title: if signed_out { "Sign in to Spotify" } else { "Pick a playlist" }.to_string(),
-            ..Shown::default()
-        },
-    }
-}
-
-/// The play button's left edge in the last-playlist chip, `cw` wide.
-fn resume_button(cw: f32) -> f32 {
-    cw - PAD - BTN
+    let title = if now.name.is_empty() { player } else { &now.name }.to_string();
+    let sub = if now.artists.is_empty() { player } else { &now.artists }.to_string();
+    Shown { mode: Mode::Song, title, sub, img: now.img.clone() }
 }
 
 /// The buttons' left edges, from the chip's left edge, for a chip `cw` wide.
@@ -153,7 +130,6 @@ pub struct Band {
     pub hover: Option<Hit>,
     /// What the last drawing showed (and so which buttons it has).
     mode: Mode,
-    liked: bool,
     press: Option<(POINT, i32, Hit)>,
     pub dragging: bool,
     /// Let go and gliding into place: from where (taskbar pixels), and since when. To `want`.
@@ -180,7 +156,7 @@ impl Band {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 CLASS,
-                w!("Aux"),
+                w!("Aux Universal"),
                 WS_POPUP,
                 0,
                 0,
@@ -209,7 +185,6 @@ impl Band {
                 scale: 1.0,
                 hover: None,
                 mode: Mode::Idle,
-                liked: false,
                 press: None,
                 dragging: false,
                 glide: None,
@@ -446,7 +421,6 @@ impl Band {
         let h = (tray.bottom - tray.top).max(1);
         // A fixed width for each mode, so the widget keeps its place as songs change.
         self.mode = shown.mode;
-        self.liked = shown.liked;
         let w_dip = width(self.mode, style.text);
         let w = (w_dip * s).round() as i32;
         if self.want.is_none() {
@@ -559,38 +533,37 @@ impl Band {
     pub fn controls(&self, now: &Playing, shown: &Shown) -> Vec<(Hit, String, RECT)> {
         let cw = self.size.0 as f32 / self.scale - MARGIN * 2.0;
         let open = match self.mode {
-            Mode::Song if now.artists.is_empty() => format!("Aux, {}", shown.title),
-            Mode::Song => format!("Aux, {} by {}", shown.title, now.artists),
-            Mode::Resume => format!("Aux, last played {}", shown.title),
-            Mode::Idle => format!("Aux, {}", shown.title),
+            Mode::Song if now.artists.is_empty() => format!("Aux Universal, {}", shown.title),
+            Mode::Song => format!("Aux Universal, {} de {}", shown.title, now.artists),
+            Mode::Idle => format!("Aux Universal, {}", shown.title),
         };
         let mut all = vec![(Hit::Open, open, 0.0)];
-        match self.mode {
-            Mode::Song => all.extend(buttons(cw).map(|(hit, left)| {
+        if self.mode == Mode::Song {
+            all.extend(buttons(cw).map(|(hit, left)| {
                 let name = match hit {
-                    Hit::Prev => "Previous",
-                    Hit::Next => "Next",
-                    _ if now.paused => "Play",
-                    _ => "Pause",
+                    Hit::Prev => "Anterior",
+                    Hit::Next => "Siguiente",
+                    _ if now.paused => "Reproducir",
+                    _ => "Pausar",
                 };
                 (hit, name.to_string(), left)
-            })),
-            Mode::Resume => all.push((Hit::Resume, format!("Play {}", shown.title), resume_button(cw))),
-            Mode::Idle => {}
+            }));
         }
         let px = |x: f32| ((x + MARGIN) * self.scale).round() as i32;
         let ends: Vec<f32> = all.iter().skip(1).map(|c| c.2).chain([cw]).collect();
-        all.into_iter().zip(ends).map(|((hit, name, left), end)| (hit, name, RECT { left: px(left), top: 0, right: px(end), bottom: self.size.1 })).collect()
+        all.into_iter()
+            .zip(ends)
+            .filter(|((hit, ..), _)| allowed(now, *hit))
+            .map(|((hit, name, left), end)| (hit, name, RECT { left: px(left), top: 0, right: px(end), bottom: self.size.1 }))
+            .collect()
     }
 
     /// What is under client x (pixels). Each button's area reaches halfway into the gaps.
     pub fn hit(&self, x: i32) -> Hit {
         let cw = self.size.0 as f32 / self.scale - MARGIN * 2.0;
         let x = x as f32 / self.scale - MARGIN;
-        match self.mode {
-            Mode::Idle => return Hit::Open,
-            Mode::Resume => return if x < resume_button(cw) { Hit::Open } else { Hit::Resume },
-            Mode::Song => {}
+        if self.mode == Mode::Idle {
+            return Hit::Open;
         }
         let [(_, prev), (_, toggle), (_, next)] = buttons(cw);
         if x < prev {
@@ -628,7 +601,7 @@ impl Band {
             }
             if let Ok(p) = Paint::new(rt, g) {
                 let cover = self.cover.as_ref().filter(|(u, _)| u == url).map(|(_, b)| b);
-                let look = Look { style, mode: self.mode, liked: self.liked, hover: self.hover, pressed: self.press.map(|(_, _, h)| h), dragging: self.dragging || self.glide.is_some() };
+                let look = Look { style, mode: self.mode, hover: self.hover, pressed: self.press.map(|(_, _, h)| h), dragging: self.dragging || self.glide.is_some() };
                 paint(&p, &look, now, cover, &shown.title, &shown.sub, w, h);
             }
             if rt.EndDraw(None, None).is_err() {
@@ -687,10 +660,7 @@ impl Band {
 
     pub fn mouse_leave(&mut self) -> bool {
         self.tracking = false;
-        if self.press.is_none() && self.hover.take().is_some() {
-            return true;
-        }
-        false
+        self.press.is_none() && self.hover.take().is_some()
     }
 
     pub fn mouse_down(&mut self, x: i32, screen: POINT) {
@@ -746,8 +716,6 @@ pub struct Style {
 pub struct Look {
     pub style: Style,
     pub mode: Mode,
-    /// See `Shown::liked`.
-    pub liked: bool,
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub dragging: bool,
@@ -758,13 +726,21 @@ pub struct Look {
 pub fn width(mode: Mode, text: bool) -> f32 {
     let chip = match (mode, text) {
         (Mode::Song, true) => CHIP_SONG,
-        (Mode::Resume, true) => CHIP_RESUME,
         (Mode::Idle, true) => CHIP_IDLE,
         (Mode::Song, false) => PAD + ART + GAP + BTN * 3.0 + PAD,
-        (Mode::Resume, false) => PAD + ART + GAP + BTN + PAD,
         (Mode::Idle, false) => PAD + ART + PAD,
     };
     chip + MARGIN * 2.0
+}
+
+/// Whether the player lets this control of the widget be used.
+pub fn allowed(now: &Playing, hit: Hit) -> bool {
+    match hit {
+        Hit::Open => true,
+        Hit::Prev => now.can.prev,
+        Hit::Toggle => now.can.toggle,
+        Hit::Next => now.can.next,
+    }
 }
 
 /// Draws the widget, `w` by `h` layout units, on a transparent surface.
@@ -822,22 +798,8 @@ pub fn paint(p: &Paint, look: &Look, now: &Playing, cover: Option<&ID2D1Bitmap>,
         Some(bmp) => p.image_a(bmp, art, 4.0, if look.mode == Mode::Song && now.paused { 0.6 } else { 1.0 }),
         None => {
             p.fill(art, 4.0, ink, slot);
-            p.icon(if look.liked { Icon::Heart } else { Icon::Note }, art.left + ART / 2.0, cy, 16.0, dim_ink);
+            p.icon(Icon::Note, art.left + ART / 2.0, cy, 16.0, dim_ink);
         }
-    }
-    if look.mode == Mode::Resume {
-        // The last playlist's name over "Last played", and a play button that starts it again.
-        let b = resume_button(cw);
-        if text {
-            let tw = x0 + b - GAP - tx;
-            p.text(title, Font::Label, rect(tx, cy - 14.5, tw, 15.0), ink, Align::Left, true);
-            p.text_a(sub, Font::Tiny, rect(tx, cy + 0.5, tw, 14.0), ink, dim, Align::Left, true);
-        }
-        if look.hover == Some(Hit::Resume) {
-            p.fill(cb(b), 6.0, ink, button_fill);
-        }
-        p.icon(Icon::Play, x0 + b + BTN / 2.0, cy, 16.0, ink);
-        return;
     }
     // Song and artist, in the cover's height: the title against its top, the artist below, and
     // the progress line along its bottom edge, under the text only.
@@ -848,7 +810,7 @@ pub fn paint(p: &Paint, look: &Look, now: &Playing, cover: Option<&ID2D1Bitmap>,
         p.text_a(sub, Font::Tiny, rect(tx, cy - 1.0, tw, 14.0), ink, dim, Align::Left, true);
     }
     // Previous, play or pause, and next: always showing.
-    if let Some(hot) = look.hover.filter(|h| matches!(h, Hit::Prev | Hit::Toggle | Hit::Next)) {
+    if let Some(hot) = look.hover.filter(|h| *h != Hit::Open && allowed(now, *h)) {
         let r = match hot {
             Hit::Prev => cb(prev),
             Hit::Next => cb(next),
@@ -856,10 +818,13 @@ pub fn paint(p: &Paint, look: &Look, now: &Playing, cover: Option<&ID2D1Bitmap>,
         };
         p.fill(r, 6.0, ink, button_fill);
     }
-    p.icon(Icon::Prev, x0 + prev + BTN / 2.0, cy, 16.0, ink);
+    // Dimmed, like the panel's, when the player doesn't have them.
+    let off = ink.mix(if light { Rgb(0xF3F3F3) } else { Rgb(0x202020) }, 0.55);
+    let of = |hit| if allowed(now, hit) { ink } else { off };
+    p.icon(Icon::Prev, x0 + prev + BTN / 2.0, cy, 16.0, of(Hit::Prev));
     let glyph = if now.paused { Icon::Play } else { Icon::Pause };
-    p.icon(glyph, x0 + toggle + BTN / 2.0, cy, 16.0, ink);
-    p.icon(Icon::Next, x0 + next + BTN / 2.0, cy, 16.0, ink);
+    p.icon(glyph, x0 + toggle + BTN / 2.0, cy, 16.0, of(Hit::Toggle));
+    p.icon(Icon::Next, x0 + next + BTN / 2.0, cy, 16.0, of(Hit::Next));
     // Progress: a 2-unit line in the accent (dim while paused).
     if text && now.dur_ms > 0.0 {
         let frac = (now.position(Instant::now()) / now.dur_ms).clamp(0.0, 1.0) as f32;
@@ -874,7 +839,7 @@ pub fn paint(p: &Paint, look: &Look, now: &Playing, cover: Option<&ID2D1Bitmap>,
 }
 
 /// Set while the taskbar's buttons are looked up. The widget has no buttons of its own for UI
-/// Automation then, or Aux would keep clear of itself.
+/// Automation then, or it would keep clear of itself.
 pub static LOOKING: AtomicBool = AtomicBool::new(false);
 
 /// The last lookup's buttons, handed from the worker thread to the UI thread.

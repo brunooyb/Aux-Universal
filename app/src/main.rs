@@ -1,31 +1,24 @@
-//! Aux: a tray app that plays your Spotify playlists. Click the icon for the flyout: your playlists, with the
-//! player docked below. Spotify's own Web Playback SDK plays the audio in a
-//! hidden Microsoft Edge WebView2 (see engine.rs); everything you see is drawn by this app.
+//! Aux Universal: a taskbar widget and flyout that control whatever player is open, through
+//! Windows' media controls (see engine.rs). Click the widget for the flyout: the open players,
+//! with the player docked below. Everything you see is drawn by this app.
+//! Derived from Aux by ahizechi (MIT), https://github.com/ahizechi/Aux.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access;
-mod auth;
 mod band;
+mod buttons;
 mod engine;
-mod field;
 mod gfx;
 mod glass;
-mod http;
-mod install;
 mod json;
-mod keys;
 mod look;
 mod panel;
 #[cfg(debug_assertions)]
 mod preview;
 mod store;
-mod update;
-mod updating;
 
 use std::cell::RefCell;
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -38,31 +31,21 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use gfx::{Gfx, Paint, Surface, Theme};
 use json::Value;
-use panel::{Act, Found, Playlist, Status, Track, Tracks, Ui, View};
+use panel::{Act, By, Can, Player, Playing, Status, Ui, View, COVER_DIP};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ENGINE: u32 = WM_APP + 2;
-const WM_AUTH: u32 = WM_APP + 3;
 const WM_SHOW: u32 = WM_APP + 4;
-/// A media key, from the keyboard hook (wParam: the virtual-key code).
-const WM_MEDIAKEY: u32 = WM_APP + 5;
 /// The taskbar widget's lookup of the taskbar's buttons finished (band.rs).
 pub const WM_BUTTONS: u32 = WM_APP + 6;
 /// Quit, asked for while the app's state is in use (Settings' Quit button).
 const WM_QUIT_APP: u32 = WM_APP + 7;
-/// An update check finished (main window).
-const WM_UPDATED: u32 = WM_APP + 8;
-/// To the flyout, debug builds only: the colour it draws at a pixel (x and y in lParam), after
-/// drawing afresh when wParam is 1.
-#[cfg(debug_assertions)]
-const WM_COLOUR: u32 = WM_APP + 11;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -70,8 +53,6 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_TICK: usize = 1;
 const T_TOAST: usize = 2;
 const T_FADE: usize = 3;
-/// Starts the player again after its browser process ended.
-const T_RESTART: usize = 4;
 /// Moves the taskbar widget's progress line while music plays.
 const T_BAND: usize = 6;
 /// Places the taskbar widget again shortly after an app window opened or closed (the taskbar's
@@ -79,40 +60,21 @@ const T_BAND: usize = 6;
 const T_RELAYOUT: usize = 7;
 /// A cheap check, while the widget shows, for other windows in the taskbar moving.
 const T_WATCH: usize = 8;
-/// Sends one jump for a burst of skips, once the presses stop.
-const T_SKIP: usize = 9;
-/// Searches once the typing pauses.
-const T_SEARCH: usize = 10;
-/// Blinks the search box's caret.
-const T_CARET: usize = 11;
-
-/// How long typing pauses before Aux asks Spotify.
-const SEARCH_PAUSE: u32 = 350;
-
-/// How long a change shown ahead of Spotify outlasts Spotify's states that disagree with it.
+/// How long a change shown ahead of the player outlasts its states that disagree with it.
 const AHEAD_FOR: Duration = Duration::from_secs(3);
 /// How long the taskbar widget may take to find its place before the tray icon stands in.
 const BAND_GRACE: Duration = Duration::from_secs(5);
-/// A player that ran this long before its browser process ended had not been crashing in a loop.
-const ENGINE_STABLE: Duration = Duration::from_secs(60);
-
-const MAIN_CLASS: PCWSTR = w!("AuxMain");
-const PANEL_CLASS: PCWSTR = w!("AuxPanel");
-const HOST_CLASS: PCWSTR = w!("AuxHost");
-/// The taskbar widget's art is fetched at the docked player's size, so both share one copy.
-const COVER_DIP: f32 = 40.0;
-/// How many covers are kept while scrolling Liked Songs before those out of view are freed.
-const COVERS_KEPT: usize = 400;
+const MAIN_CLASS: PCWSTR = w!("AuxUniversalMain");
+const PANEL_CLASS: PCWSTR = w!("AuxUniversalPanel");
+const SHADOW_CLASS: PCWSTR = w!("AuxUniversalShadow");
 
 const FADE_S: f32 = 0.16;
 const LIFT: f32 = 10.0;
 
-/// What the flyout and widget show ahead of Spotify: a song, shuffle or repeat just asked for.
-/// Spotify's states that disagree are passed over until one agrees or the guess is AHEAD_FOR
-/// old; the page sends the real state again when a command fails.
+/// What the flyout shows ahead of the player: shuffle or repeat just asked for. States that
+/// disagree are passed over until one agrees or the guess is AHEAD_FOR old.
 #[derive(Default)]
 struct Ahead {
-    uri: Option<String>,
     shuffle: Option<bool>,
     repeat: Option<u8>,
     at: Option<Instant>,
@@ -134,7 +96,6 @@ enum Canvas {
 struct App {
     main: HWND,
     panel: HWND,
-    host: HWND,
     gfx: Gfx,
     canvas: Option<Canvas>,
     /// The flyout's window is set up for glass.
@@ -145,8 +106,6 @@ struct App {
     theme: Theme,
     taskbar_light: bool,
     ui: Ui,
-    /// The playlist played last, for the taskbar widget to start again when nothing plays.
-    last: Option<store::LastPlayed>,
     icon: Option<HICON>,
     taskbar_created: u32,
     /// Shell notifications (app windows opening and closing), for the taskbar widget.
@@ -159,19 +118,11 @@ struct App {
     grow_up: bool,
     fading: bool,
     tracking_leave: bool,
-    playlists_at: Option<Instant>,
-    restarts: u32,
     /// The tray icon is shown: only when the taskbar widget can't be (it is the way in).
     tray: bool,
     /// When the list last moved a frame of its glide.
     glide_at: Instant,
-    /// When the last skip (next or previous) was pressed.
-    skip_at: Instant,
-    /// During a burst of skips: the playlist and song to jump to once the presses stop.
-    skip_to: Option<(String, String)>,
     ahead: Ahead,
-    /// When the player page was last started.
-    engine_at: Instant,
     /// When the taskbar widget was created.
     band_at: Instant,
     tip: String,
@@ -182,11 +133,8 @@ struct App {
     band: Option<band::Band>,
     /// A screen reader has asked for the flyout, so changes are announced to it.
     access_used: bool,
-    /// Where Windows was last told the search box's caret is, in the flyout's pixels.
-    caret: Option<POINT>,
     /// What screen readers were last told.
     access: access::Announcements,
-    update: updating::State,
 }
 
 thread_local! {
@@ -198,17 +146,14 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 /// A JSON string literal.
-pub fn js(s: &str) -> String {
+fn js(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
@@ -227,7 +172,7 @@ fn debug_log(s: &str) {
 /// The flyout's theme from the Settings choices, and whether the taskbar is light (the widget
 /// always matches the taskbar it sits on).
 fn read_theme(flags: &panel::Flags) -> (Theme, bool) {
-    (Theme::new(store::dark(flags.theme), flags.accent), store::taskbar_light())
+    (Theme::chosen(flags.theme, flags.accent), store::taskbar_light())
 }
 
 /// Applies a change of theme or accent (from Settings or from Windows) to the flyout and widget.
@@ -279,7 +224,7 @@ fn tray_tip(app: &App) -> String {
             s
         }
     } else {
-        "Aux".to_string()
+        "Aux Universal".to_string()
     }
 }
 
@@ -382,10 +327,6 @@ fn invalidate(hwnd: HWND) {
 }
 
 fn animations_on() -> bool {
-    // The tests can't turn Windows' own setting on: it is the user's.
-    if cfg!(debug_assertions) && std::env::var_os("AUX_ANIMATIONS").is_some() {
-        return true;
-    }
     let mut on = windows::core::BOOL(1);
     unsafe {
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut windows::core::BOOL as *mut _),
@@ -409,7 +350,7 @@ fn place_panel(app: &mut App) {
         app.grow_up = app.anchor.y > (info.rcWork.top + info.rcWork.bottom) / 2;
         app.ui.viewport = (r.bottom - r.top) as f32 / layout_scale;
         app.ui.scale = layout_scale;
-        app.ui.scroll_to(app.ui.scroll);
+        app.ui.scroll_by(0.0);
         app.fading = animations_on();
         app.shown_at = Instant::now();
         app.ui.glow = 0.0;
@@ -436,10 +377,9 @@ fn place_panel(app: &mut App) {
 }
 
 fn show_panel(app: &mut App) {
-    end_search(app); // it can be asked to show while it is open on the search
     app.ui.view = View::Main;
     app.ui.vol_open = false;
-    app.ui.scroll_to(0.0);
+    app.ui.scroll = 0.0;
     app.ui.main_scroll = 0.0;
     app.ui.hover = None;
     app.ui.pressed = None;
@@ -447,6 +387,7 @@ fn show_panel(app: &mut App) {
     app.ui.keyboard = false;
     app.ui.drag = None;
     app.ui.flags.startup = store::starts_with_windows();
+    engine::send("{\"t\":\"watch\",\"on\":true}".into());
     unsafe {
         let ident = NOTIFYICONIDENTIFIER { cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: app.main, uID: 1, ..Default::default() };
         let icon = Shell_NotifyIconGetRect(&ident).map(|r| POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 });
@@ -461,26 +402,19 @@ fn show_panel(app: &mut App) {
         let _ = SetFocus(Some(app.panel));
         show_shadow(app);
     }
-    // Playlists change rarely; check again when the flyout opens after a while.
-    if app.ui.signed_in() && app.playlists_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
-        app.playlists_at = Some(Instant::now());
-        engine::send("{\"t\":\"playlists\"}".into());
-    }
-    know_songs(app);
     sync_tick(app);
     invalidate(app.panel);
 }
 
 fn hide_panel(app: &mut App) {
+    engine::send("{\"t\":\"watch\",\"on\":false}".into());
     app.canvas = None; // released while hidden, and the picture of the screen with it
     app.ui.sheet = None;
     app.ui.drop_bitmaps();
     hide_shadow(app);
-    app.ui.view = View::Main;
-    end_search(app);
     app.ui.hover = None;
     app.ui.drag = None;
-    app.ui.grab = None;
+    app.ui.view = View::Main;
     app.ui.vol_open = false;
     unsafe {
         let _ = KillTimer(Some(app.panel), T_TICK);
@@ -492,7 +426,6 @@ fn hide_panel(app: &mut App) {
         let _ = ShowWindow(app.panel, SW_HIDE);
     }
     app.hidden_at = Instant::now();
-    store::set_u32("Volume", (app.ui.volume * 100.0).round() as u32);
 }
 
 /// Sets the opening fade going, if there is one.
@@ -621,7 +554,7 @@ fn hide_shadow(app: &mut App) {
 fn change_shadow(app: &mut App, w: i32, h: i32, px: &[[u8; 4]]) {
     if app.shadow.is_none() {
         let style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
-        let made = unsafe { CreateWindowExW(style, HOST_CLASS, w!("Aux shadow"), WS_POPUP, 0, 0, w, h, None, None, Some(app.inst), None) };
+        let made = unsafe { CreateWindowExW(style, SHADOW_CLASS, w!("Aux Universal shadow"), WS_POPUP, 0, 0, w, h, None, None, Some(app.inst), None) };
         app.shadow = made.ok().map(|hwnd| (hwnd, None));
     }
     let Some((_, surface)) = &mut app.shadow else { return };
@@ -638,7 +571,9 @@ fn change_shadow(app: &mut App, w: i32, h: i32, px: &[[u8; 4]]) {
 fn sync_tick(app: &App) {
     unsafe {
         if panel_visible(app) && app.ui.now.active && !app.ui.now.paused {
-            SetTimer(Some(app.panel), T_TICK, 500, None);
+            // When the time shown next changes: a repaint in between would draw the same.
+            let into = app.ui.now.position(Instant::now()) as u32 % 1000;
+            SetTimer(Some(app.panel), T_TICK, 1010 - into, None);
         } else {
             let _ = KillTimer(Some(app.panel), T_TICK);
         }
@@ -648,7 +583,6 @@ fn sync_tick(app: &App) {
 /// What's playing changed: the flyout, the widget, the progress timers and the tray tooltip
 /// all follow it.
 fn now_changed(app: &mut App) {
-    know_songs(app);
     refresh_tip(app);
     sync_tick(app);
     sync_band(app);
@@ -696,333 +630,6 @@ fn hover_at_cursor(app: &mut App) {
     }
 }
 
-/// Asks for a playlist's songs unless they are loaded or loading.
-fn load_tracks(app: &mut App, i: usize) {
-    let Some(pl) = app.ui.playlist(i).cloned() else { return };
-    let stale = app.ui.tracks.get(&pl.id).is_none_or(|t| !t.loading && (t.msg.is_some() || t.ask || !t.readable && pl.own));
-    if stale {
-        app.ui.tracks.insert(pl.id.clone(), Tracks { loading: true, ..Default::default() });
-        engine::send(format!("{{\"t\":\"tracks\",\"id\":{}}}", js(&pl.id)));
-    }
-}
-
-/// While the flyout is open, loads the songs of the playlist playing (once), so it can tell a song
-/// Spotify added after them. A list that failed to load is left for opening the playlist to retry.
-fn know_songs(app: &mut App) {
-    if !app.ui.now.ctx.is_empty() {
-        app.ui.home = app.ui.now.ctx.clone();
-    } else if app.ui.home.is_empty() {
-        app.ui.home = app.last.as_ref().map(|l| l.uri.clone()).unwrap_or_default();
-    }
-    if !panel_visible(app) {
-        return;
-    }
-    let Some(i) = app.ui.source() else { return };
-    if app.ui.playlist(i).is_some_and(|p| !app.ui.tracks.contains_key(&p.id)) {
-        load_tracks(app, i);
-    }
-}
-
-/// Shows a song as playing at once, before Spotify confirms it (that takes up to a second or
-/// two while the audio loads). Spotify's next state replaces this guess.
-fn show_playing(app: &mut App, ctx: &str, tr: &Track) {
-    let now = &mut app.ui.now;
-    now.active = true;
-    now.paused = false;
-    now.pos_ms = 0.0;
-    now.at = Instant::now();
-    now.dur_ms = tr.ms as f64;
-    now.name = tr.name.clone();
-    now.artists = tr.artists.clone();
-    now.uri = tr.uri.clone();
-    now.from.clear();
-    now.ctx = ctx.to_string();
-    // The album art comes with Spotify's state; until then the note stands in.
-    now.img.clear();
-    tidy_art(app);
-    app.ahead.uri = Some(tr.uri.clone());
-    app.ahead.touch();
-}
-
-/// Frees the covers that nothing shows any more.
-fn tidy_art(app: &mut App) {
-    let last = app.last.as_ref().map_or("", |l| &l.img);
-    app.ui.tidy_art(last);
-}
-
-/// Next (`step` 1) or previous (-1). The first press goes straight to Spotify. Presses that
-/// follow within a moment show each song at once but send nothing until they stop; then one
-/// jump goes to the last song, so a burst costs Spotify one song load instead of one each.
-fn skip(app: &mut App, step: isize) {
-    let burst = app.skip_to.is_some() || app.skip_at.elapsed() < Duration::from_millis(400);
-    app.skip_at = Instant::now();
-    match neighbour(app, step) {
-        Some((ctx, tr)) if burst => {
-            app.skip_to = Some((ctx.clone(), tr.uri.clone()));
-            show_playing(app, &ctx, &tr);
-            unsafe {
-                SetTimer(Some(app.main), T_SKIP, 300, None);
-            }
-        }
-        // The end of the playlist, mid-burst: stay on the last song shown.
-        _ if app.skip_to.is_some() => unsafe {
-            SetTimer(Some(app.main), T_SKIP, 300, None);
-        },
-        guess => {
-            engine::send(if step > 0 { "{\"t\":\"next\"}" } else { "{\"t\":\"prev\"}" }.into());
-            if let Some((ctx, tr)) = guess {
-                show_playing(app, &ctx, &tr);
-            }
-        }
-    }
-}
-
-/// The song `step` places from the current one in its playlist, when that is certain: the
-/// playlist's songs are loaded and shuffle and repeat-one are off.
-fn neighbour(app: &App, step: isize) -> Option<(String, Track)> {
-    let n = &app.ui.now;
-    if !n.active || n.shuffle || n.repeat == 2 {
-        return None;
-    }
-    let pl = app.ui.playlists.as_ref()?.iter().find(|p| p.uri == n.ctx)?;
-    let items = &app.ui.tracks.get(&pl.id)?.items;
-    let at = items.iter().position(|t| t.uri == n.uri)? as isize + step;
-    let at = if at >= 0 && (at as usize) < items.len() {
-        at as usize
-    } else if n.repeat == 1 && !items.is_empty() {
-        at.rem_euclid(items.len() as isize) as usize
-    } else {
-        return None;
-    };
-    Some((pl.uri.clone(), items[at].clone()))
-}
-
-// ---- Searching for songs ----------------------------------------------------------------------
-
-/// Empties the search and forgets what it found: nothing of it outlives its screen.
-fn end_search(app: &mut App) {
-    unsafe {
-        let _ = KillTimer(Some(app.panel), T_SEARCH);
-        let _ = KillTimer(Some(app.panel), T_CARET);
-    }
-    app.ui.search.end();
-    app.ui.sifting = false;
-    tidy_art(app);
-    app.ui.caret_at = None;
-    tell_caret(app);
-}
-
-/// While the search is open, loads the songs of the user's own playlists that aren't here yet, one
-/// playlist at a time, so they can be searched. They stay until Aux closes or the playlist changes.
-fn read_library(app: &mut App) {
-    if app.ui.view != View::Search {
-        return;
-    }
-    if let Some(i) = app.ui.next_unread() {
-        load_tracks(app, i);
-    }
-}
-
-/// Plays the `j`th song of a playlist, which then goes on from there.
-fn play_song(app: &mut App, pl: &Playlist, j: usize) {
-    let tr = app.ui.tracks.get(&pl.id).and_then(|t| t.items.get(j)).cloned();
-    // A newly liked song goes to the top and moves the others down, but each is in there once. A
-    // playlist may have a song twice, so there its place counts.
-    let from = match &tr {
-        Some(tr) if panel::is_liked(&pl.uri) => From::Song(&tr.uri),
-        _ => From::Index(j),
-    };
-    play(&pl.uri, from);
-    if let Some(tr) = tr {
-        show_playing(app, &pl.uri, &tr);
-    }
-}
-
-/// The text in the search box changed: looks through the songs already here at once, and asks
-/// Spotify once the typing pauses.
-fn typed(app: &mut App) {
-    let query = app.ui.search.query();
-    app.ui.look();
-    app.ui.scroll_to(0.0);
-    app.ui.hover = None;
-    if app.ui.sifting {
-        return;
-    }
-    unsafe {
-        let _ = KillTimer(Some(app.panel), T_SEARCH);
-        if query == app.ui.search.asked {
-            return;
-        }
-        if query.chars().count() < panel::SEARCH_MIN {
-            app.ui.search.forget();
-            tidy_art(app);
-        } else {
-            SetTimer(Some(app.panel), T_SEARCH, SEARCH_PAUSE, None);
-        }
-    }
-}
-
-/// Searches for what is typed, unless that is what was asked for last.
-fn search(app: &mut App) {
-    unsafe {
-        let _ = KillTimer(Some(app.panel), T_SEARCH);
-    }
-    if app.ui.sifting {
-        return; // the open playlist's songs are all here
-    }
-    let s = &mut app.ui.search;
-    let query = s.query();
-    if query.is_empty() || (query == s.asked && s.msg.is_none()) {
-        return;
-    }
-    s.number += 1;
-    s.loading = true;
-    s.msg = None;
-    engine::send(format!("{{\"t\":\"search\",\"n\":{},\"q\":{}}}", s.number, js(&query)));
-    s.asked = query;
-    app.ui.look();
-    if app.ui.status == Status::Failed && !engine::ready() {
-        app.ui.forget_pending(); // there is no player page to answer
-    }
-    invalidate(app.panel);
-}
-
-/// The caret moved: it shows, and starts its blink again.
-fn caret_moved(app: &mut App) {
-    app.ui.search.caret = true;
-    unsafe {
-        let blink = GetCaretBlinkTime();
-        if blink == u32::MAX || blink == 0 {
-            let _ = KillTimer(Some(app.panel), T_CARET);
-        } else {
-            SetTimer(Some(app.panel), T_CARET, blink, None);
-        }
-    }
-    invalidate(app.panel);
-}
-
-/// Tells Windows where the caret is: input methods open their windows there, and Magnifier follows
-/// it. Windows' own caret stays hidden; the flyout draws one.
-fn tell_caret(app: &mut App) {
-    let s = app.ui.scale;
-    let at = app.ui.caret_at.filter(|_| app.ui.editing()).map(|(x, y)| POINT { x: (x * s).round() as i32, y: (y * s).round() as i32 });
-    if at == app.caret {
-        return;
-    }
-    unsafe {
-        match at {
-            Some(p) => {
-                if app.caret.is_none() {
-                    caret_moved(app);
-                    let _ = CreateCaret(app.panel, None, 1, (18.0 * s) as i32);
-                }
-                let _ = SetCaretPos(p.x, p.y);
-                let context = ImmGetContext(app.panel);
-                if !context.is_invalid() {
-                    let _ = ImmSetCompositionWindow(context, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: p, ..Default::default() });
-                    let _ = ImmReleaseContext(app.panel, context);
-                }
-            }
-            None => {
-                let _ = KillTimer(Some(app.panel), T_CARET);
-                let _ = DestroyCaret();
-            }
-        }
-    }
-    app.caret = at;
-}
-
-/// A key in the search box that moves the caret, deletes or searches. False for the keys that do
-/// what they do everywhere (Tab, Escape, the page keys).
-fn box_key(app: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
-    let line = app.ui.search.line(&app.gfx);
-    let f = &mut app.ui.search.field;
-    let step = |f: &field::Field, back: bool| match &line {
-        _ if ctrl => f.word(back),
-        Some(l) => l.step(f.caret(), back),
-        None => f.caret(),
-    };
-    match key {
-        VK_TAB | VK_ESCAPE | VK_PRIOR | VK_NEXT | VK_F12 => return false,
-        VK_LEFT | VK_RIGHT => {
-            let back = key == VK_LEFT;
-            let selection = f.selection();
-            // Without Shift, an arrow goes to that end of what was selected.
-            let to = match (selection.is_empty() || shift || ctrl, back) {
-                (true, _) => step(f, back),
-                (false, true) => selection.start,
-                (false, false) => selection.end,
-            };
-            f.go(to, shift);
-        }
-        VK_HOME => f.go(0, shift),
-        VK_END => f.go(usize::MAX, shift),
-        VK_DELETE => {
-            let to = step(f, false);
-            f.delete(to);
-            typed(app);
-        }
-        VK_RETURN => search(app),
-        VK_DOWN => app.ui.first_found(),
-        _ => return true,
-    }
-    caret_moved(app);
-    true
-}
-
-/// A character typed in the flyout. Letters go to the search box from anywhere a list shows, opening
-/// it first; Space stays play and pause until the box is in use.
-fn panel_char(app: &mut App, unit: u16) {
-    let text = unit >= 0x20 && unit != 0x7F;
-    if !app.ui.editing() {
-        let searches = app.ui.searchable() && !app.ui.vol_open;
-        if !text || unit == 0x20 || !searches {
-            return;
-        }
-        if !app.ui.box_open() {
-            act(app, Act::Search);
-        }
-        app.ui.focus = Some(Act::SearchBox);
-    }
-    let hwnd = app.panel;
-    let line = app.ui.search.line(&app.gfx);
-    let s = &mut app.ui.search;
-    let high = s.high.take();
-    let f = &mut s.field;
-    match unit {
-        // Ctrl+A, C, V and X, Backspace, and Ctrl+Backspace, as Windows sends them.
-        0x01 => f.select_all(),
-        0x03 => field::copy(hwnd, f.selected()),
-        0x16 => f.insert(&field::paste(hwnd)),
-        0x18 if !f.selection().is_empty() => {
-            field::copy(hwnd, f.selected());
-            f.delete(0);
-        }
-        0x08 => {
-            let to = line.map_or(0, |l| l.step(f.caret(), true));
-            f.delete(to);
-        }
-        0x7F => {
-            let to = f.word(true);
-            f.delete(to);
-        }
-        0xD800..0xDC00 => {
-            s.high = Some(unit);
-            return;
-        }
-        0xDC00..0xE000 => match high {
-            Some(high) => f.insert(&[high, unit]),
-            None => return,
-        },
-        // Not the Space that pressed the button which opened or emptied the box.
-        0x20 if f.is_empty() => return,
-        _ if text => f.insert(&[unit]),
-        _ => return,
-    }
-    typed(app);
-    caret_moved(app);
-}
-
 fn toast(app: &mut App, msg: impl Into<String>) {
     app.ui.toast = Some(msg.into());
     unsafe {
@@ -1048,7 +655,6 @@ fn draw(app: &mut App) {
         let (w, h) = ((rc.right - rc.left).max(1) as u32, (rc.bottom - rc.top).max(1) as u32);
         let scale = panel_scale(hwnd);
         app.ui.scale = scale;
-        app.ui.allowing &= auth::under_way();
         app.ui.viewport = h as f32 / scale;
         let dpi = scale * 96.0;
         if app.ui.sheet.as_ref().is_some_and(|s| !s.fits(w, h, scale)) {
@@ -1102,8 +708,6 @@ fn draw(app: &mut App) {
         if let Ok(p) = Paint::new(&rt, &app.gfx) {
             app.ui.render(&p, &app.theme, Instant::now());
         }
-        #[cfg(debug_assertions)]
-        preview::keep_frame(&rt);
         // In a plain window EndDraw waits for the screen's refresh, so asking again draws the glide's
         // next frame at the refresh rate.
         let failed = rt.EndDraw(None, None).is_err() || glass && app.ui.sheet.is_none();
@@ -1126,7 +730,6 @@ fn draw(app: &mut App) {
         }
     }
     flush_images(app);
-    tell_caret(app);
     access::publish(app);
 }
 
@@ -1143,7 +746,9 @@ fn toggle_panel(app: &mut App) {
 // ---- The taskbar widget -------------------------------------------------------------------------
 
 fn band_shows(app: &App) -> band::Shown {
-    band::shown(&app.ui.now, app.last.as_ref(), !app.ui.library())
+    let now = &app.ui.now;
+    let player = app.ui.players.iter().flatten().find(|p| p.id == now.ctx).map_or("", |p| p.name.as_str());
+    band::shown(now, player)
 }
 
 /// A press on one of the widget's controls.
@@ -1152,7 +757,6 @@ fn band_act(app: &mut App, hit: band::Hit) {
         band::Hit::Toggle => act(app, Act::Toggle),
         band::Hit::Prev => act(app, Act::Prev),
         band::Hit::Next => act(app, Act::Next),
-        band::Hit::Resume => resume_last(app),
         band::Hit::Open => {
             let r = app.band.as_ref().map(|b| b.screen_rect()).unwrap_or_default();
             app.anchor_at = Some(POINT { x: (r.left + r.right) / 2, y: r.top });
@@ -1197,75 +801,6 @@ fn sync_band(app: &mut App) {
         } else {
             let _ = KillTimer(Some(app.main), T_BAND);
         }
-    }
-}
-
-/// Where a playlist starts.
-enum From<'a> {
-    Index(usize),
-    /// The song with this URI.
-    Song(&'a str),
-    /// The song it was on last, or its first song if Spotify refuses that one (it may have left
-    /// the playlist, or never have been in it).
-    Last(&'a str),
-    /// The song in this place, with shuffle on. Without one (the playlist's length isn't known)
-    /// the page goes on from the first song to a random one.
-    Shuffled(Option<usize>),
-}
-
-/// A random place in a playlist to start shuffling from: of a song that can play, once they are all
-/// loaded. None when its length isn't known.
-fn random_start(pl: &Playlist, songs: Option<&Tracks>) -> Option<usize> {
-    let count = usize::try_from(pl.count).unwrap_or(0);
-    let pick = |n: usize| (n > 0).then(|| (RandomState::new().hash_one(n) % n as u64) as usize);
-    match songs.filter(|t| t.readable && !t.items.is_empty() && t.items.len() >= count) {
-        Some(t) => {
-            let can: Vec<usize> = (0..t.items.len()).filter(|&i| !t.items[i].uri.is_empty()).collect();
-            pick(can.len()).map(|i| can[i])
-        }
-        None => pick(count),
-    }
-}
-
-/// Asks the page to play a playlist.
-fn play(playlist: &str, from: From) {
-    let from = match from {
-        From::Index(i) => format!("\"offset\":{i}"),
-        From::Song(uri) => format!("\"uri\":{}", js(uri)),
-        From::Last(uri) => format!("\"uri\":{},\"last\":true", js(uri)),
-        From::Shuffled(Some(i)) => format!("\"shuffle\":true,\"offset\":{i}"),
-        From::Shuffled(None) => "\"shuffle\":true".to_string(),
-    };
-    engine::send(format!("{{\"t\":\"play\",\"context\":{},{from}}}", js(playlist)));
-}
-
-/// The widget's play button while nothing plays: the last playlist again, from the song it was
-/// on. Before the player is ready it opens the flyout instead, where the state shows.
-fn resume_last(app: &mut App) {
-    match &app.last {
-        Some(l) if app.ui.status == Status::Ready => play(&l.uri, if l.track.is_empty() { From::Index(0) } else { From::Last(&l.track) }),
-        _ => show_panel(app),
-    }
-}
-
-/// Keeps the last playlist up to date: the one playing (when it is one of the user's), with its
-/// name and cover from the library and the song it is on. Spotify still names the playlist while
-/// it plays songs of its own choice after it, so a song known not to be in it isn't kept. Written
-/// only when something changed.
-fn remember_last(app: &mut App) {
-    let now = &app.ui.now;
-    if !now.active || now.ctx.is_empty() {
-        return;
-    }
-    let Some(pl) = app.ui.playlists.as_ref().and_then(|l| l.iter().find(|p| p.uri == now.ctx)) else { return };
-    let track = match app.ui.plays_in(pl) {
-        Some(false) => app.last.as_ref().filter(|l| l.uri == pl.uri && l.track != now.uri).map(|l| l.track.clone()).unwrap_or_default(),
-        _ => now.uri.clone(),
-    };
-    let l = store::LastPlayed { uri: pl.uri.clone(), name: pl.name.clone(), img: pl.img.clone(), track };
-    if app.last.as_ref() != Some(&l) {
-        l.save();
-        app.last = Some(l);
     }
 }
 
@@ -1402,272 +937,104 @@ fn flush_images(app: &mut App) {
     }
 }
 
-// ---- Messages from the player page ------------------------------------------------------------
-
-/// A song as the page sends it.
-fn track(v: &Value) -> Track {
-    Track {
-        name: text(v, "name"),
-        artists: text(v, "artists"),
-        uri: text(v, "uri"),
-        ms: v.get("ms").and_then(Value::f64).unwrap_or(0.0) as u64,
-        img: text(v, "img"),
-    }
-}
+// ---- Messages from the engine -------------------------------------------------------------------
 
 fn text(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::str).unwrap_or("").to_string()
 }
 
+fn flag(v: &Value, k: &str) -> bool {
+    v.get(k).and_then(Value::bool).unwrap_or(false)
+}
+
+/// Covers are kept only for the players listed and the song playing.
+fn prune_covers(app: &mut App) {
+    let ui = &mut app.ui;
+    let players = ui.players.as_deref().unwrap_or(&[]);
+    ui.images.retain(|url, _| *url == ui.now.img || players.iter().any(|p| p.img == *url));
+}
+
+/// Another player is controlled from here on: what was known about the one before goes.
+fn forget_player(app: &mut App) {
+    app.ahead = Ahead::default();
+    app.ui.muted_from = None;
+    if app.ui.drag.take().is_some() {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
+}
+
 fn on_engine(app: &mut App, raw: &str) {
     let Some(v) = json::parse(raw) else { return };
-    let kind = text(&v, "t");
-    match kind.as_str() {
-        "loaded" => {
-            let refresh = store::refresh_token();
-            let init = format!(
-                "{{\"t\":\"init\",\"refresh\":{},\"client\":{},\"volume\":{},\"autoplay\":{}}}",
-                refresh.as_deref().map(js).unwrap_or_else(|| "null".into()),
-                js(&store::client_id()),
-                app.ui.volume,
-                // Debug builds only: AUX_AUTOPLAY=1 plays the first playlist once the player
-                // is ready, so playback can be checked without clicking.
-                cfg!(debug_assertions) && std::env::var_os("AUX_AUTOPLAY").is_some()
-            );
-            // Ahead of anything asked for while the page loaded, which needs the sign-in.
-            engine::set_ready(init);
-        }
+    match text(&v, "t").as_str() {
         "status" => {
-            let msg = text(&v, "msg");
-            let s = text(&v, "s");
-            app.ui.status_msg = msg.clone();
-            match s.as_str() {
-                "signedOut" => {
-                    // A sign-in still open in the browser keeps "Waiting" unless it failed.
-                    if !(app.ui.status == Status::Waiting && msg.is_empty()) {
-                        app.ui.status = Status::SignedOut;
-                    }
-                    app.ui.remembered = false;
-                    app.ui.playlists = None;
-                    app.ui.tracks.clear();
-                    end_search(app);
-                    app.ui.now = panel::Playing::default();
-                    app.ui.adding = false;
-                    app.playlists_at = None;
-                }
-                "connecting" => {
-                    if app.ui.status != Status::Ready {
-                        app.ui.status = Status::Connecting;
-                    }
-                }
-                // Spotify dropped the player for a moment; the SDK connects it again.
-                "reconnecting" => app.ui.status = Status::Connecting,
-                // The player can't run (no Premium, or this PC can't run it): say why and offer Retry.
-                "failed" => app.ui.status = Status::Failed,
-                "ready" => {
-                    app.ui.status = Status::Ready;
-                    app.restarts = 0;
-                }
-                _ => {
-                    // An error from the player: keep the panel usable and say what happened.
-                    if app.ui.signed_in() {
-                        toast(app, msg);
-                    } else {
-                        app.ui.status = Status::Failed;
-                    }
-                }
+            if text(&v, "s") == "ready" {
+                app.ui.status = Status::Ready;
+                app.ui.status_msg.clear();
+                now_changed(app);
             }
-            if app.ui.status == Status::Connecting && app.playlists_at.is_none() {
-                app.playlists_at = Some(Instant::now());
-            }
-            sync_keys(app);
-            now_changed(app);
         }
-        "refresh" => {
-            let token = v.get("token").and_then(Value::str);
-            app.ui.remembered = token.is_some();
-            store::set_refresh_token(token);
-        }
-        "authUrl" => {
-            // The setup page is waiting to send the browser on to Spotify.
-            let url = text(&v, "url");
-            // It goes into a reply's header and to the browser, so nothing that could end either early.
-            let plain = url.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'));
-            if !plain || !url.starts_with("https://accounts.spotify.com/authorize?") {
-                return;
-            }
-            let (more, msg) = match text(&v, "more").as_str() {
-                "add" => (auth::More::AddSongs, "Allow adding songs in your browser"),
-                "liked" => (auth::More::LikedSongs, "Allow liked songs in your browser"),
-                _ => return auth::provide_url(&url),
+        "players" => {
+            let player = |p: &Value| Player {
+                id: text(p, "id"),
+                name: text(p, "name"),
+                title: text(p, "title"),
+                artists: text(p, "artists"),
+                img: text(p, "img"),
+                paused: flag(p, "paused"),
             };
-            if auth::begin_more(app.main, WM_AUTH, &store::client_id(), &url, more) {
-                app.ui.allowing = more == auth::More::LikedSongs;
-                toast(app, msg);
-                open_in_browser(&url);
-            } else {
-                toast(app, format!("Another program is using {}.", auth::ADDR));
+            let players: Vec<Player> = v.get("items").map(|a| a.array()).unwrap_or(&[]).iter().map(player).collect();
+            // Rows that moved under a press would be chosen by mistake.
+            if !players.iter().map(|p| &p.id).eq(app.ui.players.iter().flatten().map(|p| &p.id)) {
+                app.ui.hover = None;
+                app.ui.pressed = None;
             }
-        }
-        "added" => {
-            app.ui.adding = false;
-            if v.get("ok").and_then(Value::bool) == Some(true) {
-                let id = text(&v, "id");
-                // The playlists may have loaded again with the song in them before this came.
-                let snapshot = text(&v, "snapshot");
-                let counted = app.ui.playlists.iter().flatten().any(|p| p.id == id && !snapshot.is_empty() && p.snapshot == snapshot);
-                if let Some(t) = app.ui.tracks.get_mut(&id).filter(|t| !counted && t.readable && !t.loading) {
-                    t.items.push(track(&v));
-                    app.ui.look();
-                }
-                if let Some(p) = app.ui.playlists.as_mut().and_then(|l| l.iter_mut().find(|p| p.id == id)) {
-                    if !counted && p.count >= 0 {
-                        p.count += 1;
-                    }
-                    p.snapshot = snapshot;
-                    let msg = format!("Added to {}", p.name);
-                    toast(app, msg);
-                }
-            } else if let Some(msg) = v.get("msg").and_then(Value::str).filter(|m| !m.is_empty()) {
-                toast(app, msg);
-            }
-            invalidate(app.panel);
-        }
-        "playlists" => {
-            match v.get("items") {
-                Some(Value::Array(items)) => {
-                    app.ui.plan = text(&v, "plan");
-                    // An open playlist is followed by id: the new list may be in another order.
-                    let open = match app.ui.view {
-                        View::Playlist(i) => app.ui.playlist(i).map(|p| p.id.clone()),
-                        _ => None,
-                    };
-                    let before = app.ui.playlists.replace(
-                        items
-                            .iter()
-                            .map(|p| Playlist {
-                                id: text(p, "id"),
-                                uri: text(p, "uri"),
-                                name: text(p, "name"),
-                                own: p.get("own").and_then(Value::bool).unwrap_or(false),
-                                count: p.get("count").and_then(Value::f64).map(|n| n as i64).unwrap_or(-1),
-                                img: text(p, "img"),
-                                snapshot: text(p, "snapshot"),
-                            })
-                            .collect(),
-                    );
-                    // Songs changed elsewhere (on a phone, say) are loaded again when next needed.
-                    for p in app.ui.playlists.iter().flatten() {
-                        if before.iter().flatten().any(|b| b.id == p.id && b.snapshot != p.snapshot) {
-                            app.ui.tracks.remove(&p.id);
-                        }
-                    }
-                    app.ui.playlists_msg = None;
-                    // The last playlist takes its current name and cover, and is forgotten once it
-                    // is no longer in the library.
-                    if let Some(l) = app.last.take() {
-                        let found = app.ui.playlists.as_ref().and_then(|ls| ls.iter().find(|p| p.uri == l.uri));
-                        match found {
-                            Some(p) => {
-                                let fresh = store::LastPlayed { name: p.name.clone(), img: p.img.clone(), ..l.clone() };
-                                if fresh != l {
-                                    fresh.save();
-                                }
-                                app.last = Some(fresh);
-                            }
-                            None => store::LastPlayed::forget(),
-                        }
-                    }
-                    remember_last(app);
-                    sync_band(app);
-                    if let Some(id) = open {
-                        let at = app.ui.playlists.as_ref().and_then(|l| l.iter().position(|p| p.id == id));
-                        app.ui.view = at.map_or(View::Main, View::Playlist);
-                        app.ui.hover = None;
-                        app.ui.pressed = None;
-                        match at {
-                            Some(i) => load_tracks(app, i),
-                            None => end_search(app),
-                        }
-                    }
-                    app.ui.look();
-                    read_library(app);
-                    know_songs(app);
-                }
-                _ => {
-                    if app.ui.playlists.is_none() {
-                        app.ui.playlists_msg = Some(text(&v, "msg"));
-                    }
-                    app.playlists_at = None;
-                }
-            }
-            invalidate(app.panel);
-        }
-        "tracks" => {
-            let id = text(&v, "id");
-            let items = v
-                .get("items")
-                .map(|a| a.array())
-                .unwrap_or(&[])
-                .iter()
-                .map(track)
-                .collect();
-            let msg = v.get("msg").and_then(Value::str).map(str::to_string);
-            let readable = v.get("readable").and_then(Value::bool).unwrap_or(false);
-            let ask = v.get("ask").and_then(Value::bool).unwrap_or(false);
-            let more = v.get("more").and_then(Value::bool).unwrap_or(false);
-            app.ui.tracks.insert(id, Tracks { items, readable, loading: false, more, ask, msg });
-            app.ui.look();
-            read_library(app);
-            remember_last(app);
-            invalidate(app.panel);
-        }
-        "found" => {
-            let s = &mut app.ui.search;
-            if v.get("n").and_then(Value::u64) != Some(s.number as u64) || !s.loading {
-                return;
-            }
-            s.loading = false;
-            s.msg = v.get("msg").and_then(Value::str).map(str::to_string);
-            let song = |f: &Value| Found { track: track(f), album: text(f, "album") };
-            s.found = v.get("items").map(|a| a.array()).unwrap_or(&[]).iter().map(song).collect();
-            app.ui.spotify_changed();
-            tidy_art(app);
-            invalidate(app.panel);
+            app.ui.players = Some(players);
+            prune_covers(app);
+            now_changed(app);
         }
         "state" => {
             if app.ahead.at.is_some_and(|t| t.elapsed() > AHEAD_FOR) {
                 app.ahead = Ahead::default();
             }
-            // A song is shown ahead of Spotify: states for other songs (the one before, or those
-            // passed on the way in a burst of skips) would flick back to them.
-            let arrived = |u: &String| v.get("active").and_then(Value::bool) == Some(true) && (*u == text(&v, "uri") || *u == text(&v, "from"));
-            if app.ahead.uri.as_ref().is_some_and(|u| !arrived(u)) {
-                return;
+            let active = flag(&v, "active");
+            let ctx = if active { text(&v, "ctx") } else { String::new() };
+            if ctx != app.ui.now.ctx {
+                forget_player(app);
             }
-            app.ahead.uri = None;
             let n = &mut app.ui.now;
-            let was_img = n.img.clone();
-            n.active = v.get("active").and_then(Value::bool).unwrap_or(false);
-            if n.active {
+            if active {
+                let can = |k: &str| v.get("can").is_some_and(|c| flag(c, k));
+                n.active = true;
                 n.paused = v.get("paused").and_then(Value::bool).unwrap_or(true);
                 n.pos_ms = v.get("pos").and_then(Value::f64).unwrap_or(0.0);
                 n.dur_ms = v.get("dur").and_then(Value::f64).unwrap_or(0.0);
                 n.at = Instant::now();
-                n.shuffle = v.get("shuffle").and_then(Value::bool).unwrap_or(false);
+                n.shuffle = flag(&v, "shuffle");
                 n.repeat = v.get("repeat").and_then(Value::f64).unwrap_or(0.0) as u8;
-                n.ctx = text(&v, "ctx");
+                n.ctx = ctx;
                 n.name = text(&v, "name");
                 n.artists = text(&v, "artists");
                 n.uri = text(&v, "uri");
-                n.from = text(&v, "from");
                 n.img = text(&v, "img");
+                n.can = Can {
+                    toggle: can("toggle"),
+                    prev: can("prev"),
+                    next: can("next"),
+                    seek: can("seek"),
+                    shuffle: can("shuffle"),
+                    repeat: can("repeat"),
+                    volume: can("volume"),
+                };
+                let by = |k: &str| v.get("by").map(|b| By::from(&text(b, k))).unwrap_or_default();
+                n.by = (by("shuffle"), by("repeat"));
                 if n.img.is_empty() {
                     // This song has no cover, rather than one on its way.
                     app.ui.tint = None;
                 }
             } else {
-                n.paused = true;
+                *n = Playing::default();
             }
             if let Some(s) = app.ahead.shuffle {
                 if n.shuffle == s {
@@ -1683,22 +1050,30 @@ fn on_engine(app: &mut App, raw: &str) {
                     n.repeat = r;
                 }
             }
-            if app.ui.now.img != was_img {
-                tidy_art(app);
-            }
-            remember_last(app);
+            prune_covers(app);
             now_changed(app);
         }
-        // A command failed; the page sends the real state next, which replaces any guess.
+        "volume" => {
+            // Not under a drag, which is setting it.
+            let dragged = app.ui.drag.is_some_and(|d| d.0 == Act::Volume);
+            if let Some(x) = v.get("v").and_then(Value::f64).filter(|_| !dragged) {
+                app.ui.volume = x.clamp(0.0, 1.0) as f32;
+                if app.ui.volume > 0.001 {
+                    app.ui.muted_from = None;
+                }
+                invalidate(app.panel);
+            }
+        }
+        // A command failed; the engine sends the real state next, which replaces any guess.
         "error" => {
             app.ahead = Ahead::default();
             toast(app, text(&v, "msg"));
         }
         "image" => {
             let key = text(&v, "key");
-            // Spotify's script shares the page, so the size is checked before anything is worked out from it.
+            // The size is checked before anything is worked out from it.
             let size = v.get("size").and_then(Value::u64).filter(|s| *s <= panel::COVER_MAX as u64).unwrap_or(0) as u32;
-            let px = v.get("px").and_then(Value::str).and_then(update::base64).unwrap_or_default();
+            let px = v.get("px").and_then(Value::str).and_then(base64).unwrap_or_default();
             if let Some(img) = app.ui.images.get_mut(&key) {
                 if size > 0 && px.len() == (size * size * 4) as usize {
                     img.size = size;
@@ -1706,9 +1081,6 @@ fn on_engine(app: &mut App, raw: &str) {
                     img.bmp = None;
                     img.failed = None;
                     invalidate(app.panel);
-                    if app.ui.images.len() > COVERS_KEPT {
-                        tidy_art(app);
-                    }
                     if key == app.ui.now.img {
                         sync_band(app);
                     }
@@ -1723,144 +1095,110 @@ fn on_engine(app: &mut App, raw: &str) {
             app.ui.status = Status::Failed;
             app.ui.status_msg = text(&v, "msg");
             app.ui.forget_pending();
-            invalidate(app.panel);
-        }
-        "engineCrashed" => {
-            debug_log("player process ended; restarting");
-            // Only crashes in quick succession count towards giving up.
-            if app.engine_at.elapsed() > ENGINE_STABLE {
-                app.restarts = 0;
-            }
-            app.restarts += 1;
-            stop_engine(app);
-            if app.restarts <= 5 {
-                unsafe {
-                    SetTimer(Some(app.main), T_RESTART, 2000 * app.restarts, None);
-                }
-            } else {
-                app.ui.status = Status::Failed;
-                app.ui.status_msg = "The player keeps stopping. Try again in a moment.".into();
-            }
-            sync_keys(app);
             now_changed(app);
         }
         _ => {}
     }
 }
 
-fn start_engine(app: &mut App) {
-    app.engine_at = Instant::now();
-    engine::start(app.host, app.main, WM_ENGINE, &store::data_dir());
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim().as_bytes();
+    if text.is_empty() || !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = text.iter().rev().take_while(|&&c| c == b'=').count();
+    if pad > 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut buf, mut bits) = (0u32, 0);
+    for &c in &text[..text.len() - pad] {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
 }
 
-/// Closes the player page. Nothing it was doing survives: what's playing is cleared, and covers
-/// and songs on their way are asked for again once it is back.
+fn start_engine(app: &mut App) {
+    engine::start(app.main, WM_ENGINE);
+}
+
+/// Stops the engine. What's playing is cleared, and covers on their way are asked for again once
+/// it is back.
 fn stop_engine(app: &mut App) {
     engine::stop();
-    if app.ui.status == Status::Waiting {
-        // The sign-in's secret was in the page.
-        auth::cancel();
-    }
-    if app.ui.status != Status::SignedOut {
-        app.ui.status = Status::Starting;
-    }
-    app.ui.now = panel::Playing::default();
-    app.ui.adding = false;
+    app.ui.status = Status::Starting;
+    app.ui.now = Playing::default();
+    app.ui.players = None;
     app.ui.forget_pending();
     app.ahead = Ahead::default();
-    app.skip_to = None;
-    app.playlists_at = None;
-}
-
-/// The app takes the media keys while signed in, unless they are switched off in Settings.
-fn sync_keys(app: &App) {
-    keys::set_live(app.ui.signed_in() && app.ui.flags.keys);
 }
 
 // ---- Actions ----------------------------------------------------------------------------------
 
-/// Opens a sign-in page. Debug builds log its address, and AUX_NO_BROWSER leaves opening it to a
-/// test.
-fn open_in_browser(url: &str) {
-    if cfg!(debug_assertions) {
-        eprintln!("[aux] setup page {url}");
-    }
-    if !(cfg!(debug_assertions) && std::env::var_os("AUX_NO_BROWSER").is_some()) {
-        auth::open_browser(url);
-    }
-}
-
 fn act(app: &mut App, a: Act) {
     let n = &app.ui.now;
+    let can = if n.active { n.can } else { Can::default() };
     match a {
-        Act::SignIn => {
-            // The browser opens Aux's setup page, which asks for the person's own Spotify app
-            // (filled in with the one saved) and then goes on to Spotify's sign-in.
-            match auth::begin(app.main, WM_AUTH, &store::client_id()) {
-                Some(url) => {
-                    open_in_browser(&url);
-                    app.ui.status = Status::Waiting;
-                    app.ui.status_msg.clear();
-                }
-                None => {
-                    app.ui.status = Status::SignedOut;
-                    app.ui.status_msg = format!("Another program is using {}. Close it and try again.", auth::ADDR);
-                }
-            }
-        }
         Act::Retry => {
-            app.restarts = 0;
             stop_engine(app);
-            app.ui.status = Status::Starting;
             start_engine(app);
         }
-        Act::Toggle => {
+        Act::Toggle if can.toggle => {
             engine::send("{\"t\":\"toggle\"}".into());
-            if n.active {
-                // Show the change at once; Spotify's state confirms it a moment later.
-                let pos = n.position(Instant::now());
-                let now = &mut app.ui.now;
-                now.pos_ms = pos;
-                now.at = Instant::now();
-                now.paused = !now.paused;
-                sync_tick(app);
-            }
+            // Show the change at once; the player's state confirms it a moment later.
+            let pos = n.position(Instant::now());
+            let now = &mut app.ui.now;
+            now.pos_ms = pos;
+            now.at = Instant::now();
+            now.paused = !now.paused;
+            sync_tick(app);
         }
-        // Early in a song, previous goes to the song before; later it may restart this one, so
-        // only the first case is shown ahead of Spotify.
-        Act::Prev if n.active && n.position(Instant::now()) >= 3000.0 && app.skip_to.is_none() => {
-            engine::send("{\"t\":\"prev\"}".into());
-        }
-        Act::Prev if n.active => skip(app, -1),
-        Act::Next if n.active => skip(app, 1),
+        Act::Prev if can.prev => engine::send("{\"t\":\"prev\"}".into()),
+        Act::Next if can.next => engine::send("{\"t\":\"next\"}".into()),
         // Shown at once and sent as the value shown, so the app alone decides what comes next.
-        Act::Shuffle if n.active => {
+        // The player's own button: only it knows what comes next.
+        Act::Shuffle if can.shuffle && n.by.0 != By::Set => {
+            if n.by.0 == By::Blind {
+                toast(app, "Aleatorio pulsado en el reproductor");
+            }
+            engine::send("{\"t\":\"shuffle\",\"on\":true}".into());
+        }
+        Act::Repeat if can.repeat && matches!(n.by.1, By::Press | By::Blind) => {
+            if n.by.1 == By::Blind {
+                toast(app, "Repetir pulsado en el reproductor");
+            }
+            engine::send("{\"t\":\"repeat\",\"mode\":1}".into());
+        }
+        Act::Shuffle if can.shuffle => {
             let on = !n.shuffle;
             app.ui.now.shuffle = on;
             app.ahead.shuffle = Some(on);
             app.ahead.touch();
             engine::send(format!("{{\"t\":\"shuffle\",\"on\":{on}}}"));
         }
-        Act::Repeat if n.active => {
-            // Off, the playlist, the song.
-            let mode = (n.repeat + 1) % 3;
+        Act::Repeat if can.repeat => {
+            // Off, the list, the song.
+            let mode = if n.by.1 == By::One { 2 - n.repeat.min(2) } else { (n.repeat + 1) % 3 };
             app.ui.now.repeat = mode;
             app.ahead.repeat = Some(mode);
             app.ahead.touch();
             engine::send(format!("{{\"t\":\"repeat\",\"mode\":{mode}}}"));
         }
-        Act::VolumeMenu => app.ui.vol_open = !app.ui.vol_open,
-        Act::AllowLiked => engine::send("{\"t\":\"liked\"}".into()),
-        Act::AddSong if !app.ui.adding => {
-            if let Some(pl) = app.ui.add_to() {
-                engine::send(format!(
-                    "{{\"t\":\"add\",\"id\":{},\"uri\":{},\"name\":{},\"artists\":{},\"ms\":{}}}",
-                    js(&pl.id), js(&n.uri), js(&n.name), js(&n.artists), n.dur_ms.round()
-                ));
-                app.ui.adding = true;
-            }
-        }
-        Act::Mute => {
+        Act::VolumeMenu if can.volume => app.ui.vol_open = !app.ui.vol_open,
+        Act::Mute if can.volume => {
             let v = match app.ui.muted_from.take() {
                 Some(before) if app.ui.volume <= 0.001 => before.max(0.05),
                 _ => {
@@ -1870,66 +1208,33 @@ fn act(app: &mut App, a: Act) {
             };
             set_volume(app, v);
         }
-        Act::Playlist(i) => {
-            if app.ui.playlist(i).is_none() {
-                return;
+        // Shown at once; the engine's state brings the position and what the player can do.
+        Act::Player(i) => {
+            let Some(pl) = app.ui.players.as_ref().and_then(|l| l.get(i)).cloned() else { return };
+            engine::send(format!("{{\"t\":\"select\",\"id\":{}}}", js(&pl.id)));
+            if !(app.ui.now.active && app.ui.now.ctx == pl.id) {
+                forget_player(app);
+                let now = &mut app.ui.now;
+                now.active = true;
+                now.ctx = pl.id;
+                now.name = pl.title;
+                now.artists = pl.artists;
+                now.img = pl.img;
+                now.paused = pl.paused;
+                now.pos_ms = 0.0;
+                now.dur_ms = 0.0;
+                now.uri.clear();
             }
-            app.ui.main_scroll = app.ui.scroll;
-            app.ui.scroll_to(0.0);
-            app.ui.view = View::Playlist(i);
-            load_tracks(app, i);
-        }
-        Act::Search => {
-            if let View::Playlist(_) = app.ui.view {
-                app.ui.songs_scroll = app.ui.scroll;
-                app.ui.sifting = true;
-            } else {
-                app.ui.main_scroll = app.ui.scroll;
-                app.ui.view = View::Search;
-                // The playlists that didn't load last time are tried again.
-                app.ui.tracks.retain(|_, t| t.msg.is_none());
-                read_library(app);
-            }
-            app.ui.scroll_to(0.0);
-            app.ui.focus = Some(Act::SearchBox);
-            caret_moved(app);
-        }
-        Act::ClearSearch => {
-            app.ui.search.field = field::Field::default();
-            app.ui.focus = Some(Act::SearchBox);
-            typed(app);
-            caret_moved(app);
-        }
-        // From the search in a playlist to all of its songs.
-        Act::Back if app.ui.sifting => {
-            end_search(app);
-            app.ui.scroll_to(app.ui.songs_scroll);
         }
         Act::Back => {
             app.ui.view = View::Main;
-            end_search(app);
-            app.ui.scroll_to(app.ui.main_scroll);
-        }
-        Act::PlayAll => {
-            // From the first song.
-            if let View::Playlist(i) = app.ui.view {
-                if let Some(pl) = app.ui.playlist(i) {
-                    play(&pl.uri, From::Index(0));
-                }
-            }
-        }
-        Act::ShuffleAll => {
-            if let View::Playlist(i) = app.ui.view {
-                if let Some(pl) = app.ui.playlist(i) {
-                    play(&pl.uri, From::Shuffled(random_start(pl, app.ui.tracks.get(&pl.id))));
-                }
-            }
+            app.ui.scroll = app.ui.main_scroll;
         }
         Act::Settings => {
             if app.ui.view == View::Main {
                 app.ui.main_scroll = app.ui.scroll;
             }
-            app.ui.scroll_to(0.0);
+            app.ui.scroll = 0.0;
             app.ui.flags.startup = store::starts_with_windows();
             app.ui.view = View::Settings;
         }
@@ -1960,65 +1265,19 @@ fn act(app: &mut App, a: Act) {
             store::set_start_with_windows(!store::starts_with_windows());
             app.ui.flags.startup = store::starts_with_windows();
         }
-        Act::MediaKeys => {
-            app.ui.flags.keys = !app.ui.flags.keys;
-            store::set_u32("MediaKeys", app.ui.flags.keys as u32);
-            sync_keys(app);
-        }
-        Act::SignOut => {
-            app.ui.view = View::Main;
-            // Forgotten here as well as in the page, which may be restarting and would otherwise
-            // be handed the old sign-in when it is back.
-            store::set_refresh_token(None);
-            store::LastPlayed::forget();
-            app.last = None;
-            app.ui.remembered = false;
-            engine::send("{\"t\":\"signOut\"}".into());
-        }
-        Act::Cancel => {
-            // Stop waiting for the browser: the listener lets go of its port.
-            auth::cancel();
-            app.ui.status = Status::SignedOut;
-            app.ui.status_msg.clear();
-        }
-        Act::CheckUpdates => updating::start(app, true),
         Act::Quit => unsafe {
             // Posted: the window's teardown needs the app's state, which is in use here.
             let _ = PostMessageW(Some(app.main), WM_QUIT_APP, WPARAM(0), LPARAM(0));
         },
-        // From its album: the only list a found song is known to be in.
-        Act::Track(j) if app.ui.view == View::Search => {
-            if let Some(f) = app.ui.search.found.get(j).cloned() {
-                play(&f.album, From::Song(&f.track.uri));
-                show_playing(app, &f.album, &f.track);
-            }
-        }
-        Act::Track(j) => {
-            if let View::Playlist(i) = app.ui.view {
-                if let Some(pl) = app.ui.playlist(i).cloned() {
-                    play_song(app, &pl, j);
-                }
-            }
-        }
-        Act::Own(j) => {
-            if let Some(o) = app.ui.search.own.get(j).cloned() {
-                if let Some(pl) = app.ui.own_song(&o).map(|s| s.0.clone()) {
-                    play_song(app, &pl, o.at);
-                }
-            }
-        }
-        Act::AllOwn => {
-            app.ui.search.all = true;
-            // The button is gone: the keyboard goes on from the first song it showed.
-            app.ui.focus = app.ui.keyboard.then_some(Act::Own(panel::OWN_SHOWN));
-            app.ui.reveal_focus();
-        }
         _ => {}
     }
     now_changed(app);
 }
 
 fn set_volume(app: &mut App, v: f32) {
+    if !(app.ui.now.active && app.ui.now.can.volume) {
+        return;
+    }
     let v = v.clamp(0.0, 1.0);
     app.ui.volume = v;
     if v > 0.001 {
@@ -2031,19 +1290,13 @@ fn set_volume(app: &mut App, v: f32) {
 /// The flyout's keys. Tab and Shift+Tab move between the controls, Up and Down between the rows
 /// of a list, Enter presses the focused control and Space too (play or pause when nothing is
 /// focused). Left and Right move a focused slider, else go to the previous or next song; Home and
-/// End go to the first and last control; Escape closes the volume pop-up, empties the search box,
-/// goes back or hides. While the search box has the focus its own keys come first.
-fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool) {
-    if a.ui.editing() && !a.ui.vol_open && box_key(a, key, shift, ctrl) {
-        return;
-    }
+/// End go to the first and last control; Escape closes the volume pop-up, goes back or hides.
+fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool) {
     match key {
         VK_ESCAPE => {
             if a.ui.vol_open {
                 a.ui.vol_open = false;
                 a.ui.focus = Some(Act::VolumeMenu);
-            } else if a.ui.box_open() && !a.ui.search.field.is_empty() {
-                act(a, Act::ClearSearch);
             } else if a.ui.view != View::Main {
                 act(a, Act::Back);
                 a.ui.focus = None;
@@ -2056,7 +1309,7 @@ fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool) {
             Some(f) if a.ui.keyboard => {
                 act(a, f);
                 // The view changed under the focus: the new one starts at its first control.
-                if matches!(f, Act::Playlist(_) | Act::Back | Act::Settings) {
+                if matches!(f, Act::Back | Act::Settings) {
                     a.ui.focus = None;
                 } else if f == Act::VolumeMenu && a.ui.vol_open {
                     a.ui.focus = None;
@@ -2080,7 +1333,7 @@ fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool) {
         VK_RIGHT | VK_LEFT => {
             let sign = if key == VK_RIGHT { 1.0 } else { -1.0 };
             match a.ui.focus.filter(|f| f.slider() && a.ui.keyboard) {
-                Some(Act::Seek) if a.ui.now.dur_ms > 0.0 => {
+                Some(Act::Seek) if a.ui.now.can.seek && a.ui.now.dur_ms > 0.0 => {
                     let pos = a.ui.now.position(Instant::now());
                     let ms = (pos + sign * 5000.0).clamp(0.0, a.ui.now.dur_ms);
                     engine::send(format!("{{\"t\":\"seek\",\"ms\":{}}}", ms.round()));
@@ -2099,8 +1352,6 @@ fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool) {
             a.ui.focus = None;
             a.ui.move_focus(key == VK_END);
         }
-        #[cfg(debug_assertions)]
-        VK_F12 => engine::devtools(),
         _ => return,
     }
     invalidate(a.panel);
@@ -2140,7 +1391,7 @@ fn quit_menu() {
     unsafe {
         menu_theme(dark);
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit Aux"));
+        let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Salir de Aux Universal"));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // The menu closes when focus leaves it only if its owner is in front.
@@ -2195,47 +1446,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 }
                 LRESULT(0)
             }
-            WM_AUTH => {
-                let events = std::mem::take(&mut *auth::EVENTS.lock().unwrap());
-                for e in events {
-                    match e {
-                        auth::Event::ClientId(id) => {
-                            store::set_client_id(&id);
-                            engine::send(format!("{{\"t\":\"authUrl\",\"client\":{}}}", js(&id)));
-                        }
-                        auth::Event::Redirect(r) => {
-                            engine::send(format!(
-                                "{{\"t\":\"code\",\"code\":{},\"state\":{},\"error\":{}}}",
-                                js(&r.code),
-                                js(&r.state),
-                                js(&r.error)
-                            ));
-                            // The browser has the focus now, so Windows wouldn't let the flyout take
-                            // it (and it could not close by itself). The taskbar widget shows the
-                            // progress.
-                            with(|a| {
-                                // (Already signed in, letting Aux add songs: nothing connects again.)
-                                if r.error.is_empty() && a.ui.status != Status::Ready {
-                                    a.ui.status = Status::Connecting;
-                                }
-                                a.ui.allowing = false;
-                                invalidate(a.panel);
-                            });
-                        }
-                    }
-                }
-                LRESULT(0)
-            }
             WM_SHOW => {
                 with(show_panel);
                 LRESULT(0)
             }
             WM_QUIT_APP => {
                 let _ = DestroyWindow(hwnd);
-                LRESULT(0)
-            }
-            WM_UPDATED => {
-                with(updating::on_done);
                 LRESULT(0)
             }
             WM_BUTTONS => {
@@ -2246,32 +1462,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 });
                 LRESULT(0)
             }
-            WM_MEDIAKEY => {
-                with(|a| match VIRTUAL_KEY(wparam.0 as u16) {
-                    // With nothing playing it plays the last playlist again, like the widget.
-                    VK_MEDIA_PLAY_PAUSE if !a.ui.now.active && a.last.is_some() && a.ui.status == Status::Ready => resume_last(a),
-                    VK_MEDIA_PLAY_PAUSE => act(a, Act::Toggle),
-                    VK_MEDIA_NEXT_TRACK => act(a, Act::Next),
-                    VK_MEDIA_PREV_TRACK => act(a, Act::Prev),
-                    VK_MEDIA_STOP if a.ui.now.active && !a.ui.now.paused => act(a, Act::Toggle),
-                    _ => {}
-                });
-                LRESULT(0)
-            }
-            WM_TIMER if updating::on_timer(hwnd, wparam.0) => LRESULT(0),
             WM_TIMER => {
-                if wparam.0 == T_SKIP {
-                    let _ = KillTimer(Some(hwnd), T_SKIP);
-                    with(|a| {
-                        if let Some((ctx, uri)) = a.skip_to.take() {
-                            a.ahead.touch();
-                            play(&ctx, From::Song(&uri));
-                        }
-                    });
-                } else if wparam.0 == T_RESTART {
-                    let _ = KillTimer(Some(hwnd), T_RESTART);
-                    with(start_engine);
-                } else if wparam.0 == T_BAND {
+                if wparam.0 == T_BAND {
                     with(sync_band);
                 } else if wparam.0 == T_RELAYOUT || wparam.0 == T_WATCH {
                     if wparam.0 == T_RELAYOUT {
@@ -2307,7 +1499,6 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             }
             WM_DESTROY => {
                 with(|a| {
-                    store::set_u32("Volume", (a.ui.volume * 100.0).round() as u32);
                     if a.tray {
                         let _ = Shell_NotifyIconW(NIM_DELETE, &nid(a));
                     }
@@ -2361,14 +1552,6 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 }
                 LRESULT(0)
             }
-            #[cfg(debug_assertions)]
-            WM_COLOUR => {
-                if wparam.0 == 1 {
-                    preview::want_frame();
-                    with(paint);
-                }
-                LRESULT(preview::colour_at(lparam.0 as u32 & 0xFFFF, lparam.0 as u32 >> 16))
-            }
             WM_ERASEBKGND => LRESULT(1),
             WM_CLOSE => {
                 if with(hide_panel).is_none() {
@@ -2411,17 +1594,6 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         invalidate(hwnd);
                         return;
                     }
-                    if a.ui.grab.is_some() {
-                        a.ui.drag_bar(y);
-                        invalidate(hwnd);
-                        return;
-                    }
-                    if a.ui.search.selecting {
-                        let to = a.ui.search.at(&a.gfx, x);
-                        a.ui.search.field.go(to, true);
-                        caret_moved(a);
-                        return;
-                    }
                     if wparam.0 & 1 == 0 {
                         // Let go outside the flyout, which isn't told of that.
                         a.ui.pressed = None;
@@ -2429,11 +1601,6 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     let h = a.ui.hit(x, y);
                     if h != a.ui.hover {
                         a.ui.hover = h;
-                        // Pointing at a playlist starts loading its songs, so they are usually
-                        // there by the time it is clicked.
-                        if let Some(Act::Playlist(i)) = h {
-                            load_tracks(a, i);
-                        }
                         invalidate(hwnd);
                     }
                 });
@@ -2450,9 +1617,6 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             }
             WM_SETCURSOR => {
                 let shape = with(|a| match a.ui.hover {
-                    _ if a.ui.search.selecting => IDC_IBEAM,
-                    Some(Act::SearchBox) => IDC_IBEAM,
-                    Some(Act::ScrollBar) => IDC_ARROW,
                     None if a.ui.drag.is_none() => IDC_ARROW,
                     _ => IDC_HAND,
                 });
@@ -2467,7 +1631,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     // clicked, so Tab goes on from there).
                     a.ui.keyboard = false;
                     a.ui.touched = (x, y);
-                    if let Some(h) = a.ui.hit(x, y).filter(|h| *h != Act::ScrollBar) {
+                    if let Some(h) = a.ui.hit(x, y) {
                         a.ui.focus = Some(h);
                     }
                     // A click away from the volume pop-up only closes it.
@@ -2487,17 +1651,6 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                                 set_volume(a, v);
                             }
                         }
-                        Some(Act::ScrollBar) => {
-                            a.ui.grab_bar(y);
-                            SetCapture(hwnd);
-                        }
-                        Some(Act::SearchBox) => {
-                            let to = a.ui.search.at(&a.gfx, x);
-                            a.ui.search.field.go(to, wparam.0 & 4 != 0); // MK_SHIFT
-                            a.ui.search.selecting = true;
-                            SetCapture(hwnd);
-                            caret_moved(a);
-                        }
                         _ => a.ui.pressed = h,
                     }
                     invalidate(hwnd);
@@ -2511,16 +1664,6 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         finish_drag(a);
                         return;
                     }
-                    if a.ui.grab.take().is_some() {
-                        let _ = ReleaseCapture();
-                        a.ui.hover = a.ui.hit(x, y);
-                        invalidate(hwnd);
-                        return;
-                    }
-                    if std::mem::take(&mut a.ui.search.selecting) {
-                        let _ = ReleaseCapture();
-                        return;
-                    }
                     let pressed = a.ui.pressed.take();
                     if let Some(hit) = a.ui.hit(x, y).filter(|&h| pressed == Some(h)) {
                         act(a, hit);
@@ -2532,10 +1675,6 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             }
             WM_CAPTURECHANGED => {
                 with(|a| {
-                    a.ui.search.selecting = false;
-                    if a.ui.grab.take().is_some() {
-                        invalidate(hwnd);
-                    }
                     if a.ui.drag.is_some() {
                         finish_drag(a);
                     }
@@ -2562,12 +1701,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             WM_KEYDOWN => {
                 let key = VIRTUAL_KEY(wparam.0 as u16);
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                with(|a| panel_key(a, key, shift, ctrl));
-                LRESULT(0)
-            }
-            WM_CHAR => {
-                with(|a| panel_char(a, wparam.0 as u16));
+                with(|a| panel_key(a, key, shift));
                 LRESULT(0)
             }
             WM_GETOBJECT if lparam.0 as i32 == OBJID_CLIENT.0 => {
@@ -2587,7 +1721,10 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             }
             WM_TIMER => {
                 match wparam.0 {
-                    T_TICK => invalidate(hwnd),
+                    T_TICK => {
+                        with(|a| sync_tick(a));
+                        invalidate(hwnd);
+                    }
                     T_FADE => {
                         with(fade_step);
                     }
@@ -2595,15 +1732,6 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         let _ = KillTimer(Some(hwnd), T_TOAST);
                         with(|a| a.ui.toast = None);
                         invalidate(hwnd);
-                    }
-                    T_SEARCH => {
-                        with(search);
-                    }
-                    T_CARET => {
-                        with(|a| {
-                            a.ui.search.caret = !a.ui.search.caret;
-                            invalidate(hwnd);
-                        });
                     }
                     _ => {}
                 }
@@ -2624,7 +1752,7 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
     }
 }
 
-extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+extern "system" fn shadow_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_CLOSE => LRESULT(0),
@@ -2643,88 +1771,17 @@ fn log_panics() {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&path) {
             use std::io::Write;
             let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let _ = writeln!(f, "{secs} aux {} {info}", env!("CARGO_PKG_VERSION"));
+            let _ = writeln!(f, "{secs} aux-universal {} {info}", env!("CARGO_PKG_VERSION"));
         }
         default(info);
     }));
 }
 
-/// A copy started from anywhere but the install folder installs itself there and starts that
-/// copy instead. True when this process should now exit.
-fn install_self() -> bool {
-    let Some(target) = install::exe() else { return false };
-    // Never replace a newer installed copy with this one.
-    let newer = target.exists() && update::file_version(&target).is_some_and(|v| v > update::Version::current());
-    if !newer {
-        stop_running_copy(&target);
-        if let Err(e) = install::place_self() {
-            message_box(&format!("{e} It will run from where it is for now."));
-            return false;
-        }
-    }
-    let me = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() }.to_string();
-    std::process::Command::new(&target).args(["--updated", &me, "--open"]).spawn().is_ok()
-}
-
-/// Asks a running copy of the installed app to quit, so its file can be replaced. Only a copy
-/// whose window answers and whose file is `exe` is asked.
-fn stop_running_copy(exe: &std::path::Path) {
-    unsafe {
-        let Ok(h) = FindWindowW(MAIN_CLASS, PCWSTR::null()) else { return };
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        let running = process_image(pid);
-        if running.is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(exe.as_os_str())) {
-            let _ = PostMessageW(Some(h), WM_QUIT_APP, WPARAM(0), LPARAM(0));
-            install::wait_for_exit(pid, Duration::from_secs(10));
-        }
-    }
-}
-
-/// The executable a process runs.
-fn process_image(pid: u32) -> Option<std::path::PathBuf> {
-    use windows::Win32::System::Threading::*;
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
-        let _ = CloseHandle(h);
-        ok.ok()?;
-        Some(String::from_utf16_lossy(&buf[..len as usize]).into())
-    }
-}
-
-fn message_box(text: &str) {
-    let text = windows::core::HSTRING::from(text);
-    unsafe {
-        MessageBoxW(None, &text, w!("Aux"), MB_OK | MB_ICONWARNING);
-    }
-}
-
 fn main() {
     log_panics();
-    let args: Vec<String> = std::env::args().collect();
-    // After an update or an install, the copy that started this one is still on its way out.
-    if let Some(pid) = args.iter().position(|a| a == "--updated").and_then(|i| args.get(i + 1)?.parse().ok()) {
-        install::wait_for_exit(pid, Duration::from_secs(10));
-    }
-    let tool = args.iter().any(|a| a == "--preview" || a == "--update-test" || a == "--setup-test");
-    if install::enabled() && !tool {
-        if install::is_installed() {
-            install::clean_up();
-            // Startup set from a copy that ran from elsewhere now starts the installed one.
-            store::repoint_start_with_windows();
-        } else if !args.iter().any(|a| a == "--portable") && install_self() {
-            return;
-        }
-    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-        if install::enabled() && !tool && install::is_installed() {
-            install::add_to_start_menu();
-        }
         #[cfg(debug_assertions)]
         {
             let args: Vec<String> = std::env::args().collect();
@@ -2732,57 +1789,9 @@ fn main() {
                 preview::run(args.get(i + 1));
                 return;
             }
-            // The browser setup page and the sign-in listener, with this mode standing in for the
-            // player and Spotify: the Client ID it is given "signs in" straight back to /login.
-            if args.iter().any(|a| a == "--setup-test") {
-                let saved = args.iter().position(|a| a == "--setup-test").and_then(|i| args.get(i + 1)).cloned();
-                let Some(url) = auth::begin(HWND::default(), 0, saved.as_deref().unwrap_or("")) else {
-                    println!("setup-test: port in use");
-                    return;
-                };
-                println!("setup-test: {url}");
-                let start = Instant::now();
-                while start.elapsed() < Duration::from_secs(300) {
-                    for e in std::mem::take(&mut *auth::EVENTS.lock().unwrap()) {
-                        match e {
-                            auth::Event::ClientId(id) => {
-                                println!("setup-test: client id {id}");
-                                auth::provide_url(&format!("{}?code=test-code&state=test-state", auth::REDIRECT_URI));
-                            }
-                            auth::Event::Redirect(r) => {
-                                println!("setup-test: redirect code={} state={} error={}", r.code, r.state, r.error);
-                                std::thread::sleep(Duration::from_secs(1));
-                                return;
-                            }
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                return;
-            }
-            // The updater's whole path (latest version, download, signature and hash checks, swap
-            // into AUX_INSTALL_DIR) against AUX_UPDATE_FEED, without the app: what a click on the
-            // version does.
-            if args.iter().any(|a| a == "--update-test") {
-                let result = (|| {
-                    let exe = install::exe().ok_or("AUX_INSTALL_DIR isn't set")?;
-                    let current = update::file_version(&exe).unwrap_or_else(update::Version::current);
-                    let Some(latest) = update::latest_version()?.filter(|v| *v > current) else {
-                        return Ok(format!("up to date ({current})"));
-                    };
-                    let bytes = update::download_release(latest)?;
-                    update::replace(&exe, &bytes, latest)?;
-                    Ok::<_, String>(format!("installed {latest} over {current}"))
-                })();
-                match result {
-                    Ok(s) => println!("update-test: {s}"),
-                    Err(e) => println!("update-test: failed: {e}"),
-                }
-                return;
-            }
         }
         // One copy only: a second launch opens the running copy's flyout.
-        let _mutex = CreateMutexW(None, true, &windows::core::HSTRING::from(format!("Local\\AuxTrayApp-5C1E{}", store::profile_suffix())));
+        let _mutex = CreateMutexW(None, true, &windows::core::HSTRING::from(format!("Local\\AuxUniversal{}", store::profile_suffix())));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(MAIN_CLASS, PCWSTR::null()) {
                 let _ = PostMessageW(Some(h), WM_SHOW, WPARAM(0), LPARAM(0));
@@ -2794,7 +1803,7 @@ fn main() {
         for (class, proc_) in [
             (MAIN_CLASS, main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
             (PANEL_CLASS, panel_proc),
-            (HOST_CLASS, host_proc),
+            (SHADOW_CLASS, shadow_proc),
             (band::CLASS, band_proc),
         ] {
             let wc = WNDCLASSEXW {
@@ -2807,17 +1816,11 @@ fn main() {
             };
             RegisterClassExW(&wc);
         }
-        let Ok(main) = CreateWindowExW(WINDOW_EX_STYLE(0), MAIN_CLASS, w!("Aux"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(inst), None)
+        let Ok(main) = CreateWindowExW(WINDOW_EX_STYLE(0), MAIN_CLASS, w!("Aux Universal"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(inst), None)
         else {
             return;
         };
-        let Ok(panel) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, PANEL_CLASS, w!("Aux"), WS_POPUP, 0, 0, 300, 600,
-            None, None, Some(inst), None)
-        else {
-            return;
-        };
-        // The player's window: never shown.
-        let Ok(host) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST_CLASS, w!("Aux player"), WS_POPUP, 0, 0, 1, 1,
+        let Ok(panel) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, PANEL_CLASS, w!("Aux Universal"), WS_POPUP, 0, 0, 300, 600,
             None, None, Some(inst), None)
         else {
             return;
@@ -2825,7 +1828,6 @@ fn main() {
         let Ok(gfx) = Gfx::new() else { return };
         let flags = panel::Flags {
             startup: store::starts_with_windows(),
-            keys: store::get_u32("MediaKeys", 1) != 0,
             theme: store::theme(),
             accent: store::get_u32("Accent", 0) as usize % gfx::ACCENTS.len(),
             band_text: store::get_u32("BandText", 1) != 0,
@@ -2834,23 +1836,16 @@ fn main() {
         };
         let (theme, light) = read_theme(&flags);
         apply_dwm(panel, &theme, false);
-        let volume = store::get_u32("Volume", 60).min(100) as f32 / 100.0;
-        let mut app = App {
+        let app = App {
             main,
             panel,
-            host,
             gfx,
             canvas: None,
             glass: false,
             shadow: None,
             theme,
             taskbar_light: light,
-            last: store::LastPlayed::load(),
-            ui: Ui::new(
-                volume,
-                flags,
-                store::refresh_token().is_some(),
-            ),
+            ui: Ui::new(flags),
             icon: None,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             shell_hook: if RegisterShellHookWindow(main).as_bool() { RegisterWindowMessageW(w!("SHELLHOOK")) } else { 0 },
@@ -2861,37 +1856,22 @@ fn main() {
             grow_up: true,
             fading: false,
             tracking_leave: false,
-            playlists_at: None,
-            restarts: 0,
             tray: false,
             glide_at: Instant::now(),
-            skip_at: Instant::now() - Duration::from_secs(1),
-            skip_to: None,
             ahead: Ahead::default(),
-            engine_at: Instant::now(),
             band_at: Instant::now(),
             tip: String::new(),
             anchor_at: None,
             inst,
             band: None,
             access_used: false,
-            caret: None,
             access: access::Announcements::default(),
-            update: updating::State::default(),
         };
-        if updating::offered() {
-            app.ui.updates = panel::Updates::Idle;
-            updating::schedule(main);
-        }
         APP.with(|c| *c.borrow_mut() = Some(app));
         with(|a| {
             start_engine(a);
             sync_band(a);
         });
-        let _hook = keys::install(main, WM_MEDIAKEY);
-        if std::env::args().any(|a| a == "--open") {
-            with(show_panel);
-        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

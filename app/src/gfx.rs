@@ -1,9 +1,8 @@
 //! Direct2D + DirectWrite drawing helpers, the Geist font and the theme palette (shared look with
 //! Glide and AccountSwitcher).
 
-use std::ops::Range;
 
-use windows::core::{w, Interface, BOOL, HSTRING};
+use windows::core::{w, Interface, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -54,8 +53,6 @@ pub struct Theme {
     pub dock: Rgb,
     /// Status dot: connecting.
     pub warn: Rgb,
-    /// Status dot: offline.
-    pub bad: Rgb,
     /// How solid `track`, `line` and `edge` are drawn: see-through on glass.
     pub solid: f32,
 }
@@ -89,7 +86,6 @@ impl Theme {
                 accent_text: accent,
                 dock: Rgb(0x18181B),
                 warn: Rgb(0xF2C14E),
-                bad: Rgb(0xFF8A80),
                 solid: 1.0,
             }
         } else {
@@ -106,10 +102,20 @@ impl Theme {
                 accent_text: accent_dark,
                 dock: Rgb(0xF0F0F2),
                 warn: Rgb(0xB7791F),
-                bad: Rgb(0xC42B1C),
                 solid: 1.0,
             }
         }
+    }
+
+    /// The dark theme on pure black, for OLED screens.
+    pub fn black(self) -> Theme {
+        Theme { bg: Rgb(0), dock: Rgb(0), ..self }
+    }
+
+    /// The theme for a choice in Settings (as in `panel::Flags`).
+    pub fn chosen(theme: u8, accent: usize) -> Theme {
+        let t = Theme::new(crate::store::dark(theme), accent);
+        if theme == 3 { t.black() } else { t }
     }
 }
 
@@ -156,16 +162,10 @@ pub enum Icon {
     Sliders,
     Back,
     Power,
-    Plus,
     /// Repeat, with a 1: repeat the song.
     RepeatOne,
-    /// The "playing" bars beside a playlist.
+    /// The "playing" bars beside the player controlled.
     Bars,
-    /// Liked Songs, which has no cover of its own.
-    Heart,
-    Search,
-    /// Empties the search box.
-    Clear,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -267,13 +267,6 @@ impl Gfx {
         }
     }
 
-    /// Text being edited, on one line `h` tall however long it is.
-    pub fn line(&self, units: &[u16], font: Font, h: f32) -> Option<Line> {
-        let layout = self.layout_units(units, font, 100_000.0, h, false)?;
-        unsafe { layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER) }.ok()?;
-        Some(Line(layout))
-    }
-
     /// Width and height of `text` wrapped to `width` in this font.
     pub fn measure(&self, text: &str, font: Font, width: f32) -> (f32, f32) {
         let mut m = DWRITE_TEXT_METRICS::default();
@@ -281,48 +274,6 @@ impl Gfx {
             Some(l) if unsafe { l.GetMetrics(&mut m) }.is_ok() => (m.widthIncludingTrailingWhitespace, m.height),
             _ => (0.0, 0.0),
         }
-    }
-}
-
-/// A laid-out line of text being edited. Places in it are UTF-16 units, and distances are from its
-/// left end.
-pub struct Line(IDWriteTextLayout);
-
-impl Line {
-    /// Where the caret goes before the character at `at`, and the characters drawn as one there.
-    fn place(&self, at: usize) -> (f32, Range<usize>) {
-        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
-        let _ = unsafe { self.0.HitTestTextPosition(at as u32, false, &mut x, &mut y, &mut m) };
-        let start = m.textPosition as usize;
-        (x, start..start + m.length as usize)
-    }
-
-    pub fn x(&self, at: usize) -> f32 {
-        self.place(at).0
-    }
-
-    /// The place before or after `at`, passing accents and joined emoji in one step.
-    pub fn step(&self, at: usize, back: bool) -> usize {
-        if back {
-            at.checked_sub(1).map_or(0, |i| self.place(i).1.start)
-        } else {
-            self.place(at).1.end.max(at)
-        }
-    }
-
-    /// The place nearest to `x`.
-    pub fn at(&self, x: f32) -> usize {
-        let (mut after, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
-        let _ = unsafe { self.0.HitTestPoint(x, 0.0, &mut after, &mut inside, &mut m) };
-        (m.textPosition + if after.as_bool() { m.length } else { 0 }) as usize
-    }
-
-    /// The stretches a selection covers, as (left, width): several where writing directions mix.
-    pub fn spans(&self, of: Range<usize>) -> Vec<(f32, f32)> {
-        let mut found = [DWRITE_HIT_TEST_METRICS::default(); 16];
-        let mut n = 0;
-        let ok = unsafe { self.0.HitTestTextRange(of.start as u32, of.len() as u32, 0.0, 0.0, Some(&mut found), &mut n) }.is_ok();
-        found.iter().take(if ok { n as usize } else { 0 }).map(|m| (m.left, m.width)).collect()
     }
 }
 
@@ -520,28 +471,10 @@ impl<'a> Paint<'a> {
                 crisp(&arc(6.5, 11.5, 2.0, 0.0, 360.0));
             }
             Icon::Back => crisp(&[(9.5, 4.5), (5.5, 8.5), (9.5, 12.5)]),
-            Icon::Plus => {
-                crisp(&[(8.5, 3.5), (8.5, 13.5)]);
-                crisp(&[(3.5, 8.5), (13.5, 8.5)]);
-            }
             Icon::Power => {
                 line(&[(12.0, 3.0), (12.0, 12.0)], stroke);
                 // From the upper left, round through the bottom, to the upper right.
                 line(&arc(12.0, 12.0, 8.0, 225.0, -45.0), stroke);
-            }
-            Icon::Search => {
-                crisp(&arc(7.0, 7.0, 4.5, 0.0, 360.0));
-                crisp(&[(10.4, 10.4), (13.5, 13.5)]);
-            }
-            Icon::Clear => {
-                crisp(&[(4.5, 4.5), (11.5, 11.5)]);
-                crisp(&[(11.5, 4.5), (4.5, 11.5)]);
-            }
-            Icon::Heart => {
-                // One side, from the point at the foot up and over to the dip; then its mirror.
-                let half = [curve((8.0, 13.5), (4.0, 10.8), (1.5, 8.6), (1.5, 5.9)), curve((1.5, 5.9), (1.5, 3.9), (2.9, 2.5), (4.7, 2.5)), curve((4.7, 2.5), (6.1, 2.5), (7.3, 3.2), (8.0, 4.4))].concat();
-                crisp(&half);
-                crisp(&half.iter().map(|&(x, y)| (16.0 - x, y)).collect::<Vec<_>>());
             }
             Icon::Bars => {
                 // A 14-unit drawing in the design; scaled to match.
@@ -616,10 +549,6 @@ impl<'a> Paint<'a> {
             let _ = layout.SetParagraphAlignment(if one_line { DWRITE_PARAGRAPH_ALIGNMENT_CENTER } else { DWRITE_PARAGRAPH_ALIGNMENT_NEAR });
             self.rt.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &layout, self.color(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
-    }
-
-    pub fn line(&self, l: &Line, x: f32, y: f32, c: Rgb) {
-        unsafe { self.rt.DrawTextLayout(Vector2 { X: x, Y: y }, &l.0, self.color(c, 1.0), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
     }
 
     pub fn clip(&self, r: D2D_RECT_F) {

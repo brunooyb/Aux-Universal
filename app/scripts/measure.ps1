@@ -1,56 +1,53 @@
-# Measures a running Aux: the app and every WebView2 process under it. Read-only.
-# "Private WS" is the private working set, the figure in Task Manager's Memory column, read per
-# PID with GetProcessMemoryInfo (performance-counter instance names get reshuffled as processes
-# come and go, so they are not used). "Commit" is private bytes, much of which may be paged out.
-#   measure.ps1 [-ProcessId N] [-Seconds S]   (-Seconds also reports CPU % over that window)
-param([int]$ProcessId = (Get-Process auxplayer -ErrorAction Stop | Select-Object -First 1).Id, [int]$Seconds = 0)
-if (-not ('Mem' -as [type])) {
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class Mem {
-  [StructLayout(LayoutKind.Sequential)] public struct PMC2 {
-    public uint cb, PageFaultCount; public UIntPtr Peak, WorkingSet, QPPeak, QPPool, QNPPeak, QNPPool, Pagefile, PeakPagefile, Private, PrivateWS, SharedCommit;
-  }
-  [DllImport("psapi.dll")] static extern bool GetProcessMemoryInfo(IntPtr h, out PMC2 c, uint cb);
-  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint a, bool i, int pid);
-  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-  public static ulong[] Get(int pid) {
-    IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return null;
-    PMC2 c; c.cb = (uint)Marshal.SizeOf(typeof(PMC2));
-    bool ok = GetProcessMemoryInfo(h, out c, c.cb); CloseHandle(h);
-    return ok ? new ulong[] { (ulong)c.PrivateWS, (ulong)c.Private, (ulong)c.WorkingSet } : null;
-  }
+# Mide Aux Universal: arranque, reposo, panel abierto y fugas. Reinicia el programa cada vez.
+# Uso: powershell -File scripts\measure.ps1 [-Exe ruta] [-Label nombre] [-Que todo|sonando|fugas]
+#   todo: arranque, reposo y panel. sonando: con musica puesta por ti. fugas: 150 aperturas. Un minuto cada uno.
+# No muevas el mouse sobre la barra de tareas mientras mide.
+param([string]$Exe = "$PSScriptRoot\..\target\release\aux-universal.exe", [string]$Label = 'medicion', [ValidateSet('todo', 'sonando', 'fugas')][string]$Que = 'todo')
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class M {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetGuiResources(IntPtr p, int k);
 }
-"@
+'@
+$none = [NullString]::Value; $zero = [IntPtr]::Zero
+function Band { [M]::FindWindowEx([M]::FindWindow('Shell_TrayWnd', $none), $zero, 'AuxUniversalBand', $none) }
+function Panel { [M]::FindWindow('AuxUniversalPanel', $none) }
+function Click-Band { $l = [IntPtr](30 * 65536 + 100); $b = Band; [void][M]::PostMessage($b, 0x201, [IntPtr]1, $l); [void][M]::PostMessage($b, 0x202, $zero, $l) }
+function Stop-App { Get-Process | Where-Object { $_.ProcessName -in 'aux-universal', 'Aux Universal', [IO.Path]::GetFileNameWithoutExtension($Exe) } | Stop-Process -Force; Start-Sleep -Milliseconds 400 }
+function Median($v) { $s = @($v | Sort-Object); $s[[math]::Floor($s.Count / 2)] }
+function Show($name, $v, $unit) { '{0,-34} mediana {1,8:N1} {2}   media {6:N1}  min {3:N1}  max {4:N1}  (n={5})' -f $name, (Median $v), $unit, ($v | Measure-Object -Minimum).Minimum, ($v | Measure-Object -Maximum).Maximum, @($v).Count, ($v | Measure-Object -Average).Average }
+function Cpu($p, $times, $seconds) { 1..$times | ForEach-Object { $p.Refresh(); $a = $p.TotalProcessorTime; Start-Sleep -Milliseconds ($seconds * 1000); $p.Refresh(); ($p.TotalProcessorTime - $a).TotalMilliseconds / $seconds } }
+
+"== $Label  $((Get-Item $Exe).Length) bytes"
+if ($Que -eq 'todo') {
+$start = foreach ($i in 0..5) {
+    Stop-App
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $p = Start-Process $Exe -PassThru
+    while (-not [M]::IsWindowVisible((Band)) -and $sw.ElapsedMilliseconds -lt 9000) { Start-Sleep -Milliseconds 5 }
+    $sw.ElapsedMilliseconds
 }
-$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CommandLine, CreationDate
-$started = @{}; foreach ($p in $all) { $started[[int]$p.ProcessId] = $p.CreationDate }
-$tree = @($ProcessId)
-do {
-    # A child counts only if it started after its parent: Windows reuses process IDs, so a process
-    # whose recorded parent ID now belongs to Aux may be unrelated (it was Riot Vanguard's tray once).
-    $added = $all | Where-Object {
-        $tree -contains $_.ParentProcessId -and $tree -notcontains $_.ProcessId -and
-        $_.CreationDate -ge $started[[int]$_.ParentProcessId]
-    } | ForEach-Object ProcessId
-    $tree += $added
-} while ($added)
-$cpu0 = @{}; foreach ($id in $tree) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { $cpu0[$id] = $p.TotalProcessorTime.TotalSeconds } }
-if ($Seconds -gt 0) { Start-Sleep -Seconds $Seconds }
-$cores = [Environment]::ProcessorCount
-$rows = foreach ($id in $tree) {
-    $p = Get-Process -Id $id -ErrorAction SilentlyContinue; $m = [Mem]::Get($id)
-    if (-not $p -or -not $m) { continue }
-    $cmd = ($all | Where-Object ProcessId -eq $id).CommandLine
-    $kind = if ($id -eq $ProcessId) { 'app' } elseif ($cmd -match '--type=([\w-]+)') { $matches[1] } else { 'browser' }
-    if ($cmd -match '--utility-sub-type=([\w.]+)') { $kind += ' ' + ($matches[1] -replace '\.mojom\.', '.') }
-    $row = [ordered]@{ Pid = $id; Kind = $kind; 'Private WS (MB)' = [math]::Round($m[0] / 1MB, 1); 'Commit (MB)' = [math]::Round($m[1] / 1MB, 1); Threads = $p.Threads.Count }
-    if ($Seconds -gt 0) { $row['CPU %'] = [math]::Round(100 * ($p.TotalProcessorTime.TotalSeconds - $cpu0[$id]) / $Seconds / $cores, 2) }
-    [pscustomobject]$row
+Show 'Arranque hasta verse el widget' ($start | Select-Object -Skip 1) 'ms'
+} else { Stop-App; $p = Start-Process $Exe -PassThru }
+Start-Sleep 3
+$rest = if ($Que -eq 'sonando') { 'sonando' } else { 'en reposo' }
+if ($Que -ne 'fugas') {
+Show "CPU $rest, panel cerrado" (Cpu $p 5 2) 'ms/s'
+'{0,-34} {1:N1} MB privados, {2:N1} MB en uso, {3} hilos' -f 'Memoria en reposo', ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB), $p.Threads.Count
+Click-Band; Start-Sleep 1
+if ([M]::IsWindowVisible((Panel))) { Show "CPU $rest, panel abierto" (Cpu $p 5 2) 'ms/s' } else { 'El panel no se abrio' }
+$p.Refresh(); '{0,-34} {1:N1} MB privados' -f 'Memoria con el panel abierto', ($p.PrivateMemorySize64 / 1MB)
+Click-Band; Start-Sleep -Milliseconds 500
 }
-$rows | Sort-Object 'Private WS (MB)' -Descending | Format-Table -AutoSize | Out-String -Width 160
-$line = 'Total private WS (MB): {0:N1}   commit (MB): {1:N1}   processes: {2}   threads: {3}' -f `
-    (($rows | Measure-Object 'Private WS (MB)' -Sum).Sum), (($rows | Measure-Object 'Commit (MB)' -Sum).Sum), $rows.Count, (($rows | Measure-Object Threads -Sum).Sum)
-if ($Seconds -gt 0) { $line += '   CPU over {0}s: {1:N2}% of all cores' -f $Seconds, (($rows | Measure-Object 'CPU %' -Sum).Sum) }
-$line
+if ($Que -eq 'sonando') { return }
+$times = if ($Que -eq 'fugas') { 150 } else { 40 }
+$seen = foreach ($i in 0..$times) {
+    if ($i % ($times / 5) -eq 0) { $p.Refresh(); '{0,-34} {1:N1} MB, {2} handles, {3} GDI, {4} USER, {5} hilos' -f "Tras $i aperturas del panel", ($p.PrivateMemorySize64 / 1MB), $p.HandleCount, [M]::GetGuiResources($p.Handle, 0), [M]::GetGuiResources($p.Handle, 1), $p.Threads.Count }
+    Click-Band; Start-Sleep -Milliseconds 80; Click-Band; Start-Sleep -Milliseconds 330
+}
+$seen

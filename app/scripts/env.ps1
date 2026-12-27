@@ -54,5 +54,5 @@ function Invoke-ReleaseBuild {
     $config = Join-Path $project 'target\release-paths.toml'
     New-Item -ItemType Directory -Force (Split-Path $config) | Out-Null
     [IO.File]::WriteAllText($config, "[target.x86_64-pc-windows-msvc]`nrustflags = [$($flags -join ', ')]`n")
-    cargo build --release --bin auxplayer --config $config @args
+    cargo build --release --bin aux-universal --config $config @args
 }

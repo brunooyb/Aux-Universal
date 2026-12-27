@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+      - name: Lint and test
+        run: |
+          . .\scripts\env.ps1
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked
+          exit $LASTEXITCODE
+      - name: Build, and keep the exe under 1 MB
+        run: |
+          . .\scripts\env.ps1
+          Invoke-ReleaseBuild --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $size = (Get-Item target\release\aux-universal.exe).Length
+          "aux-universal.exe: $size bytes"
+          if ($size -gt 1MB) { throw 'The exe is over 1 MB' }

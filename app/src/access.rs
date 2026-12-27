@@ -133,7 +133,7 @@ impl IAccessible_Impl for Drawn_Impl {
     }
     fn get_accName(&self, child: &VARIANT) -> Result<BSTR> {
         if i32::try_from(child)? == 0 {
-            self.app(|app| Ok(BSTR::from(if self.hwnd == app.panel { app.ui.accessible_name() } else { "Aux" })))
+            self.app(|app| Ok(BSTR::from(if self.hwnd == app.panel { app.ui.accessible_name() } else { "Aux Universal" })))
         } else {
             self.control(child, |control| Ok(BSTR::from(control.name.as_str())))
         }
@@ -160,7 +160,6 @@ impl IAccessible_Impl for Drawn_Impl {
                 ControlKind::Choice(_) => ROLE_SYSTEM_RADIOBUTTON,
                 ControlKind::Toggle(_) => ROLE_SYSTEM_CHECKBUTTON,
                 ControlKind::Slider => ROLE_SYSTEM_SLIDER,
-                ControlKind::Text => ROLE_SYSTEM_TEXT,
                 ControlKind::Menu(_) => ROLE_SYSTEM_BUTTONDROPDOWN,
             };
             Ok((role as i32).into())
@@ -200,7 +199,7 @@ impl IAccessible_Impl for Drawn_Impl {
     }
     fn get_accKeyboardShortcut(&self, child: &VARIANT) -> Result<BSTR> {
         self.control(child, |control| match control.kind {
-            ControlKind::Slider => Ok(BSTR::from("Left, Right")),
+            ControlKind::Slider => Ok(BSTR::from("Izquierda, Derecha")),
             _ => no_value(),
         })
     }
@@ -218,12 +217,12 @@ impl IAccessible_Impl for Drawn_Impl {
     fn get_accDefaultAction(&self, child: &VARIANT) -> Result<BSTR> {
         self.control(child, |control| {
             Ok(BSTR::from(match control.kind {
-                ControlKind::Toggle(_) => "Toggle",
-                ControlKind::Choice(_) => "Select",
-                ControlKind::Slider | ControlKind::Text => return no_value(),
-                ControlKind::Menu(true) => "Close",
-                ControlKind::Menu(false) => "Open",
-                ControlKind::Button => "Press",
+                ControlKind::Toggle(_) => "Alternar",
+                ControlKind::Choice(_) => "Seleccionar",
+                ControlKind::Slider => return no_value(),
+                ControlKind::Menu(true) => "Cerrar",
+                ControlKind::Menu(false) => "Abrir",
+                ControlKind::Button => "Presionar",
             }))
         })
     }
