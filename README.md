@@ -49,7 +49,7 @@ imagen del escritorio al abrir el panel, que queda solo en memoria. Guarda los a
 
 ## Rendimiento
 
-Medido con `app/scripts/measure.ps1` en un Ryzen 5 5600G: se ve en 78 ms, 0 % de CPU en reposo, 11,7 MB de memoria
+Medido con `app/scripts/measure.ps1`: se ve en 78 ms, 0 % de CPU en reposo, 11,7 MB de memoria
 privada (unos 22 MB tras abrir el panel) y 0,7 MB de `.exe`.
 
 ## Compilar
