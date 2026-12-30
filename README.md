@@ -14,7 +14,7 @@ Works with Spotify, your browser and any app in Windows' media controls.</p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8a3fb0" alt="MIT license"></a>
 </p>
 
-<h3 align="center"><a href="https://github.com/brunooyb/Aux-Universal/releases/latest">⬇ Download for Windows 11</a></h3>
+<h3 align="center"><a href="https://github.com/brunooyb/Aux-Universal/releases/latest/download/Aux-Universal.exe">⬇ Download for Windows 11</a></h3>
 <p align="center">0.7 MB · one file · nothing to install · free</p>
 
 ## Why you'll like it
@@ -32,7 +32,7 @@ Works with Spotify, your browser and any app in Windows' media controls.</p>
 
 ## Get started
 
-1. **[Download Aux-Universal.exe](https://github.com/brunooyb/Aux-Universal/releases/latest)** and keep it wherever you like.
+1. **[Download Aux-Universal.exe](https://github.com/brunooyb/Aux-Universal/releases/latest/download/Aux-Universal.exe)** and keep it wherever you like.
 2. Open it. It isn't signed, so Windows may say **Windows protected your PC**: click **More info**, then **Run anyway**.
    The file's SHA-256 is in the [release](https://github.com/brunooyb/Aux-Universal/releases/latest).
 3. Play something. The player shows up on your taskbar; click it to open the panel.
@@ -103,6 +103,8 @@ The program ends up in `app\target\release\aux-universal.exe`. The numbers above
 
 Found a player that misbehaves? [Open an issue](https://github.com/brunooyb/Aux-Universal/issues) with its name and what
 happened. Pull requests are welcome.
+
+Also by me: **[TrueBlack](https://github.com/brunooyb/TrueBlack)**, real black dark mode for every website.
 
 [MIT license](LICENSE), the same as Aux. The [Geist](https://vercel.com/font) font uses the
 [SIL Open Font License](app/assets/Geist-OFL.txt).
