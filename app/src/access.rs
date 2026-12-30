@@ -16,6 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::panel::{Control, ControlKind};
+use crate::look::tr;
 use crate::{band, panel_scale, with, App};
 
 /// A screen reader pressed a control (wparam: its child id).
@@ -199,7 +200,7 @@ impl IAccessible_Impl for Drawn_Impl {
     }
     fn get_accKeyboardShortcut(&self, child: &VARIANT) -> Result<BSTR> {
         self.control(child, |control| match control.kind {
-            ControlKind::Slider => Ok(BSTR::from("Izquierda, Derecha")),
+            ControlKind::Slider => Ok(BSTR::from(tr("Left, Right", "Izquierda, Derecha"))),
             _ => no_value(),
         })
     }
@@ -217,12 +218,12 @@ impl IAccessible_Impl for Drawn_Impl {
     fn get_accDefaultAction(&self, child: &VARIANT) -> Result<BSTR> {
         self.control(child, |control| {
             Ok(BSTR::from(match control.kind {
-                ControlKind::Toggle(_) => "Alternar",
-                ControlKind::Choice(_) => "Seleccionar",
+                ControlKind::Toggle(_) => tr("Toggle", "Alternar"),
+                ControlKind::Choice(_) => tr("Select", "Seleccionar"),
                 ControlKind::Slider => return no_value(),
-                ControlKind::Menu(true) => "Cerrar",
-                ControlKind::Menu(false) => "Abrir",
-                ControlKind::Button => "Presionar",
+                ControlKind::Menu(true) => tr("Close", "Cerrar"),
+                ControlKind::Menu(false) => tr("Open", "Abrir"),
+                ControlKind::Button => tr("Press", "Presionar"),
             }))
         })
     }

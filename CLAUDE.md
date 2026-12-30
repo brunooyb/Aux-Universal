@@ -10,3 +10,4 @@
   `.exe` < 1 MB (lo comprueba CI).
 - La ventana del reproductor solo se lee con el panel abierto: es lo que mantiene el reposo en 0 %.
 - No escribir en la ventana de un navegador: sus botones pueden ser de cualquier página.
+- Todo texto visible va con `tr("inglés", "español")`; `AUX_LANG=en|es` lo fuerza en debug, también con `--preview`.

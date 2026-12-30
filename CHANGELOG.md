@@ -1,20 +1,23 @@
-# Cambios
+# Changelog
 
-Los cambios de Aux anteriores a este fork están en
-[su historial](https://github.com/ahizechi/Aux/blob/main/CHANGELOG.md).
+Changes to Aux from before this fork are in [its own changelog](https://github.com/ahizechi/Aux/blob/main/CHANGELOG.md).
+
+## [1.1.0]
+
+- In English, or in Spanish when Windows or its regional format is in Spanish.
 
 ## [1.0.1]
 
-- Repetir muestra en color el modo activo de BitChord portable.
-- El panel ya no se cierra al pulsar aleatorio o repetir en reproductores que no los ofrecen a Windows.
+- Repeat shows BitChord portable's current mode in color.
+- The panel no longer closes when you press shuffle or repeat in players that don't offer them to Windows.
 
 ## [1.0.0]
 
-Primera versión de Aux Universal, basada en Aux (código entre 0.4.1 y 0.5.0, más el cristal oscuro de 0.5.1).
+First version of Aux Universal, based on Aux (code between 0.4.1 and 0.5.0, plus the dark glass of 0.5.1).
 
-- Controla cualquier reproductor de los controles multimedia de Windows, con volumen por aplicación.
-- Lista de reproductores abiertos en lugar de las playlists.
-- Aleatorio y repetir para reproductores que no los ofrecen a Windows.
-- Tema negro (AMOLED) e interfaz en español.
-- Con música y el panel abierto, se redibuja una vez por segundo en lugar de dos.
-- Quitados: Spotify Web API, inicio de sesión, buscador, instalador y actualizaciones automáticas.
+- Controls any player in Windows' media controls, with volume per app.
+- A list of open players in place of the playlists.
+- Shuffle and repeat for players that don't offer them to Windows.
+- Black (AMOLED) theme and Spanish interface.
+- With music on and the panel open, it redraws once a second instead of twice.
+- Removed: Spotify Web API, sign-in, search, installer and automatic updates.

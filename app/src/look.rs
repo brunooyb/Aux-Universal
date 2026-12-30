@@ -1,10 +1,27 @@
-//! Colours taken from the cover of the song playing.
+//! Colours taken from the cover of the song playing, and the language of the words.
+
+use std::sync::OnceLock;
 
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Globalization::{GetUserDefaultLangID, GetUserDefaultUILanguage};
 use windows_numerics::Vector2;
 
 use crate::gfx::{Paint, Rgb, Theme};
+
+/// `es` when Windows or its regional format is in Spanish, `en` otherwise.
+/// Debug builds only: AUX_LANG=en|es chooses it.
+pub fn tr(en: &'static str, es: &'static str) -> &'static str {
+    static SPANISH: OnceLock<bool> = OnceLock::new();
+    let spanish = *SPANISH.get_or_init(|| {
+        if let (true, Ok(lang)) = (cfg!(debug_assertions), std::env::var("AUX_LANG")) {
+            return lang == "es";
+        }
+        // The low ten bits are the language, the rest its country.
+        unsafe { [GetUserDefaultUILanguage(), GetUserDefaultLangID()] }.iter().any(|id| id & 0x3ff == 0x0a)
+    });
+    if spanish { es } else { en }
+}
 
 fn hsl(h: f32, s: f32, l: f32) -> Rgb {
     let a = s * l.min(1.0 - l);

@@ -37,6 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use gfx::{Gfx, Paint, Surface, Theme};
 use json::Value;
+use look::tr;
 use panel::{Act, By, Can, Player, Playing, Status, Ui, View, COVER_DIP};
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -1172,13 +1173,13 @@ fn act(app: &mut App, a: Act) {
         // The player's own button: only it knows what comes next.
         Act::Shuffle if can.shuffle && n.by.0 != By::Set => {
             if n.by.0 == By::Blind {
-                toast(app, "Aleatorio pulsado en el reproductor");
+                toast(app, tr("Pressed shuffle in the player", "Aleatorio pulsado en el reproductor"));
             }
             engine::send("{\"t\":\"shuffle\",\"on\":true}".into());
         }
         Act::Repeat if can.repeat && matches!(n.by.1, By::Press | By::Blind) => {
             if n.by.1 == By::Blind {
-                toast(app, "Repetir pulsado en el reproductor");
+                toast(app, tr("Pressed repeat in the player", "Repetir pulsado en el reproductor"));
             }
             engine::send("{\"t\":\"repeat\",\"mode\":1}".into());
         }
@@ -1391,7 +1392,7 @@ fn quit_menu() {
     unsafe {
         menu_theme(dark);
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Salir de Aux Universal"));
+        let _ = AppendMenuW(menu, MF_STRING, QUIT, &windows::core::HSTRING::from(tr("Quit Aux Universal", "Salir de Aux Universal")));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // The menu closes when focus leaves it only if its owner is in front.

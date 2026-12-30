@@ -46,6 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::buttons::{self, Found, Kind};
 use crate::json::{self, Value};
+use crate::look::tr;
 
 /// Players announce one change as several events; they are answered together after this long.
 const SETTLE: Duration = Duration::from_millis(40);
@@ -98,7 +99,7 @@ pub fn start(notify: HWND, msg: u32) {
     });
     match spawned {
         Ok(_) => *lock(&ENGINE) = Some(Running { tx, alive, done }),
-        Err(_) => failed.failed("No se pudo iniciar el motor de reproductores."),
+        Err(_) => failed.failed(tr("Couldn't start the player engine.", "No se pudo iniciar el motor de reproductores.")),
     }
 }
 
@@ -1135,7 +1136,7 @@ fn run(out: Out, tx: Sender<Ev>, rx: Receiver<Ev>) {
         match serve(&out, &tx, &rx) {
             End::Stop => break,
             End::Failed => {
-                out.failed("Los controles multimedia de Windows no están disponibles.");
+                out.failed(tr("Windows' media controls aren't available.", "Los controles multimedia de Windows no están disponibles."));
                 break;
             }
             End::Lost => {
@@ -1603,7 +1604,7 @@ impl Worker<'_> {
             // The UI set it, so it isn't told when Windows announces the change.
             self.sent_volume = Some(v);
         } else {
-            self.out.error("Ahora no se puede cambiar el volumen de este reproductor.");
+            self.out.error(tr("This player's volume can't be changed right now.", "Ahora no se puede cambiar el volumen de este reproductor."));
             self.sounds_stale = true;
             self.soon();
         }
@@ -1752,7 +1753,7 @@ impl Worker<'_> {
                 player.clock = clock;
             }
         }
-        self.out.error(&format!("{name} no aceptó la acción."));
+        self.out.error(&format!("{name} {}", tr("didn't accept that.", "no aceptó la acción.")));
         self.sent = None;
         self.due = Some(Instant::now());
     }

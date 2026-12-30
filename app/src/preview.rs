@@ -18,6 +18,7 @@ use windows_numerics::Matrix3x2;
 use crate::band;
 use crate::gfx::{self, Gfx, Paint, Rgb, Theme};
 use crate::glass::Sheet;
+use crate::look::tr;
 use crate::panel::{Act, Can, Flags, Img, Player, Playing, Status, Ui, View};
 
 fn read(rt: &ID2D1RenderTarget) -> Result<(u32, Vec<u8>)> {
@@ -51,8 +52,8 @@ const PLAYERS: [(&str, &str, &str, bool, u32, u32); 7] = [
     ("Spotify", "Low Tide", "Halcyon", true, 0x7A5C4A, 0xF2D0A4),
     ("Spotifast", "Glass Coast", "The Morrow", true, 0x2F5D50, 0x9FD8C6),
     ("Microsoft Edge", "A video with a very long title that will not fit in the row", "Some Channel", true, 0x7A2E3B, 0xF28B82),
-    ("VLC media player", "", "", true, 0x4A4A52, 0xC9C9D1),
-    ("Reproductor multimedia", "Paper Lanterns", "June Arden", true, 0x35506B, 0xA8C5E2),
+    ("Apple Music", "", "", true, 0x4A4A52, 0xC9C9D1),
+    ("Media Player", "Paper Lanterns", "June Arden", true, 0x35506B, 0xA8C5E2),
     ("Firefox", "Slow Burn", "Mira Vale", true, 0x6B5B2E, 0xE8D27A),
 ];
 
@@ -399,7 +400,7 @@ pub fn run(dir: Option<&String>) {
                 (ui.glow, ui.touched) = (1.0, (150.0, 218.0));
                 ui.hover = Some(Act::Player(3));
                 ui.pressed = ui.hover;
-                ui.toast = Some("No se pudo cambiar de canci\u{f3}n.".into());
+                ui.toast = Some(tr("Couldn't change songs.", "No se pudo cambiar de canci\u{f3}n.").into());
             }),
             ("frosted", |ui| ui.frosted = true),
             ("scrolled", |ui| {

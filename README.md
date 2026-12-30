@@ -1,82 +1,108 @@
-# Aux Universal
+<p align="center"><strong>English</strong> | <a href="README.es.md">Español</a></p>
 
-![Tu música, en la barra de tareas: el panel abierto y el reproductor en la barra](docs/images/promo-barra.png)
+![Your music, on the taskbar: the Aux Universal panel open above its player on the Windows taskbar](docs/images/hero.png)
 
-**[Descargar la última versión](https://github.com/brunooyb/Aux-Universal/releases/latest)** · Windows 11 · Gratis y de código abierto
+<h1 align="center">Aux Universal</h1>
 
-Un reproductor pequeño en la barra de tareas de Windows 11 que controla **cualquier reproductor**: Spotify, Spotifast,
-BitChord, el navegador y todo lo que aparezca en los controles multimedia de Windows.
+<p align="center"><strong>The music player widget Windows 11 forgot to put on the taskbar.</strong><br>
+Works with Spotify, your browser and any app in Windows' media controls.</p>
 
-*English: a fork of [Aux](https://github.com/ahizechi/Aux) that controls any player through Windows' media controls
-instead of Spotify only. No account, no network access. The interface is in Spanish.*
+<p align="center">
+  <a href="https://github.com/brunooyb/Aux-Universal/releases/latest"><img src="https://img.shields.io/github/v/release/brunooyb/Aux-Universal?color=8a3fb0&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-11-8a3fb0" alt="Windows 11">
+  <img src="https://img.shields.io/badge/built_with-Rust-8a3fb0" alt="Built with Rust">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8a3fb0" alt="MIT license"></a>
+</p>
 
-![Un panel, todos tus reproductores: la lista de reproductores abiertos](docs/images/promo-reproductores.png)
+<h3 align="center"><a href="https://github.com/brunooyb/Aux-Universal/releases/latest/download/Aux-Universal.exe">⬇ Download for Windows 11</a></h3>
+<p align="center">0.7 MB · one file · nothing to install · free</p>
 
-![Hazlo tuyo: temas negro, cristal con color de portada y claro](docs/images/promo-temas.png)
+## Why you'll like it
 
-**Fork no oficial de [Aux](https://github.com/ahizechi/Aux), de [ahizechi](https://github.com/ahizechi)**, autor del
-diseño y de la mayor parte de la interfaz. Si solo usas Spotify, el original tiene además tus playlists y buscador.
+- 🎵 **Every player in one place.** See what's open and pick which one to control with a click.
+- 🔀 **Shuffle and repeat almost everywhere,** even in some apps that don't offer them to Windows.
+- 🖤 **True black theme,** plus light, dark and see-through glass that takes the color of the cover.
+- 🪶 **Tiny.** 0.7 MB on disk, about 12 MB of memory and 0% CPU at rest.
+- 🔒 **Private.** No account, no tracking, no internet connection at all.
+- 🌎 **English and Spanish,** chosen from your Windows settings.
 
-## Qué cambia respecto de Aux
+![Make it yours: the panel in black, glass and light](docs/images/themes.webp)
 
-- Controla cualquier reproductor, con una lista de los que están abiertos para elegir cuál.
-- Aleatorio y repetir también en reproductores que no los ofrecen a Windows.
-- Tema negro puro. Interfaz en español.
-- Sin inicio de sesión, playlists, buscador, instalador ni actualizaciones automáticas: Windows no comparte las
-  playlists de los reproductores.
+![One panel, every player: the list of open players](docs/images/players.png)
 
-## Usarlo
+## Get started
 
-Necesitas Windows 11. Descarga el `.exe` de **Releases**, guárdalo donde quieras y ábrelo. No está firmado, así que
-Windows puede mostrar un aviso; la suma SHA-256 está junto a la descarga. Clic derecho en el reproductor para salir.
+1. **[Download Aux-Universal.exe](https://github.com/brunooyb/Aux-Universal/releases/latest/download/Aux-Universal.exe)** and keep it wherever you like.
+2. Open it. It isn't signed, so Windows may say **Windows protected your PC**: click **More info**, then **Run anyway**.
+   The file's SHA-256 is in the [release](https://github.com/brunooyb/Aux-Universal/releases/latest).
+3. Play something. The player shows up on your taskbar; click it to open the panel.
 
-![Ajustes: tema, color, cristal e inicio con Windows](docs/images/ajustes.png)
+Right-click the player to quit. Themes, colors and **Start with Windows** are in the panel's settings.
 
-## Aleatorio y repetir
+If it earns a spot on your taskbar, a ⭐ helps other people find it.
 
-| Reproductor | Aleatorio | Repetir |
+## What works where
+
+| Player | Shuffle | Repeat |
 |---|---|---|
-| Spotify | Sí | Sí |
-| Spotifast | Sí | Sí, después de que haya sonado algo |
-| BitChord portable | Mezcla la cola una vez: no tiene encendido ni apagado | Sí, muestra el modo; si lo cambias en BitChord, puede tardar en verse |
-| Navegador | No | Repite la canción, si la página permite adelantar |
-| Otros | Si lo ofrecen a Windows o tienen un botón reconocible junto a anterior/siguiente | Igual, o repite la canción |
+| Spotify | Yes | Yes |
+| Spotifast | Yes | Yes, once something has played |
+| BitChord portable | Mixes the queue once; it has no on or off | Yes; a change made in BitChord can take a while to show |
+| Browsers | No | Repeats the song, if the page allows seeking |
+| Others | If they offer it to Windows, or have a recognizable button next to previous/next | The same, or repeats the song |
 
-Con reproductores que no informan por dónde van (BitChord), el tiempo puede ser incorrecto si Aux Universal se abre a
-mitad de una canción o si adelantas desde el reproductor.
+Play, pause, previous, next, seek and volume work wherever the player allows them.
 
-## Privacidad
+<details>
+<summary><strong>Is this the same as Aux?</strong></summary>
 
-No se conecta a internet ni recopila nada. Lee lo que los reproductores comparten con Windows y, con el panel abierto,
-busca los botones aleatorio y repetir en la ventana del reproductor (nunca en navegadores). De BitChord lee también el modo de repetir en su archivo de ajustes. Con **Cristal**, toma una
-imagen del escritorio al abrir el panel, que queda solo en memoria. Guarda los ajustes en el registro.
+It's an unofficial fork of **[Aux](https://github.com/ahizechi/Aux)** by [ahizechi](https://github.com/ahizechi), who
+made the design and most of the interface. Aux plays your Spotify Premium playlists and has search. Aux Universal
+controls any player instead, and has no sign-in, playlists, search, installer or automatic updates. If you only use
+Spotify, try the original.
+</details>
 
-## Rendimiento
+<details>
+<summary><strong>What does it read and store?</strong></summary>
 
-Medido con `app/scripts/measure.ps1`: se ve en 78 ms, 0 % de CPU en reposo, 11,7 MB de memoria
-privada (unos 22 MB tras abrir el panel) y 0,7 MB de `.exe`.
+It reads what players share with Windows. While the panel is open it also looks for the shuffle and repeat buttons in
+the player's window, never in browsers, and reads BitChord's repeat mode from its settings file. With **Glass** on, it
+takes a picture of the desktop when the panel opens, kept only in memory. Its settings live in the registry.
+</details>
 
-## Compilar
+<details>
+<summary><strong>The time is wrong with BitChord</strong></summary>
 
-Necesitas [Rust](https://rustup.rs) (MSVC) y Visual Studio Build Tools con **Desarrollo para el escritorio con C++**.
-En PowerShell, desde la carpeta `app`:
+BitChord doesn't say how far into the song it is, so the time can be off if you open Aux Universal mid-song or seek from
+BitChord. It is right again with the next song.
+</details>
+
+<details>
+<summary><strong>How do I remove it?</strong></summary>
+
+1. In settings, untick **Start with Windows** and click **Quit**.
+2. Delete the `.exe`, and the `%LOCALAPPDATA%\AuxUniversal` folder if there is one (it only holds crash notes).
+3. Delete the key `HKEY_CURRENT_USER\Software\AuxUniversal` with `regedit`.
+</details>
+
+<details>
+<summary><strong>Build it yourself</strong></summary>
+
+You need [Rust](https://rustup.rs) (MSVC) and Visual Studio Build Tools with **Desktop development with C++**. In
+PowerShell, from the `app` folder:
 
 ```powershell
 . .\scripts\env.ps1
 Invoke-ReleaseBuild
 ```
 
-El programa queda en `app\target\release\aux-universal.exe`. `target\debug\aux-universal.exe --preview` (tras
-`cargo build`) dibuja todas las pantallas con datos de ejemplo en `.tmp\preview`.
+The program ends up in `app\target\release\aux-universal.exe`. The numbers above come from `app\scripts\measure.ps1`.
+</details>
 
-## Desinstalar
+## Contributing
 
-1. En **Ajustes**, desmarca **Iniciar con Windows** y presiona **Salir**.
-2. Borra el `.exe`.
-3. Borra la carpeta `%LOCALAPPDATA%\AuxUniversal` (solo existe si el programa registró algún fallo).
-4. Borra la clave `HKEY_CURRENT_USER\Software\AuxUniversal` con `regedit`.
+Found a player that misbehaves? [Open an issue](https://github.com/brunooyb/Aux-Universal/issues) with its name and what
+happened. Pull requests are welcome.
 
-## Licencia
-
-[MIT](LICENSE), la misma de Aux. La fuente [Geist](https://vercel.com/font) usa la
+[MIT license](LICENSE), the same as Aux. The [Geist](https://vercel.com/font) font uses the
 [SIL Open Font License](app/assets/Geist-OFL.txt).

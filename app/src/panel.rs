@@ -11,7 +11,8 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 use crate::gfx::{self, rect, Align, Font, Icon, Paint, Rgb, Theme};
-use crate::{glass, look};
+use crate::look::{self, tr};
+use crate::glass;
 
 pub const WIDTH: f32 = 300.0;
 const HEADER: f32 = 48.0;
@@ -57,7 +58,9 @@ const FADE: f32 = 16.0;
 /// The scroll step for the wheel and the arrow keys.
 pub const STEP: f32 = ROW;
 /// The list's note with no player open.
-const EMPTY: &str = "Abre un reproductor y pon m\u{fa}sica.";
+fn empty() -> &'static str {
+    tr("Open a player and put on some music.", "Abre un reproductor y pon m\u{fa}sica.")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
@@ -493,43 +496,43 @@ impl Ui {
         let s = |x: &str| x.to_string();
         let percent = format!("{}%", (self.volume * 100.0).round());
         match a {
-            Act::Retry => (s("Reintentar"), Button, None),
-            Act::Toggle => (s(if self.now.active && !self.now.paused { "Pausar" } else { "Reproducir" }), Button, None),
-            Act::Prev => (s("Anterior"), Button, None),
-            Act::Next => (s("Siguiente"), Button, None),
-            Act::Shuffle => (s("Aleatorio"), Toggle(self.now.shuffle), None),
-            Act::Repeat => (s("Repetir"), Button, Some(s(["No", "Lista", "Canci\u{f3}n"][self.now.repeat.min(2) as usize]))),
+            Act::Retry => (s(tr("Retry", "Reintentar")), Button, None),
+            Act::Toggle => (s(if self.now.active && !self.now.paused { tr("Pause", "Pausar") } else { tr("Play", "Reproducir") }), Button, None),
+            Act::Prev => (s(tr("Previous", "Anterior")), Button, None),
+            Act::Next => (s(tr("Next", "Siguiente")), Button, None),
+            Act::Shuffle => (s(tr("Shuffle", "Aleatorio")), Toggle(self.now.shuffle), None),
+            Act::Repeat => (s(tr("Repeat", "Repetir")), Button, Some(s([tr("Off", "No"), tr("List", "Lista"), tr("Song", "Canci\u{f3}n")][self.now.repeat.min(2) as usize]))),
             Act::Seek => {
                 let pos = self.now.position(Instant::now());
-                (s("Posici\u{f3}n"), Slider, Some(format!("{} de {}", clock(pos), clock(self.now.dur_ms))))
+                (s(tr("Position", "Posici\u{f3}n")), Slider, Some(format!("{} {} {}", clock(pos), tr("of", "de"), clock(self.now.dur_ms))))
             }
-            Act::Volume => (s("Volumen"), Slider, Some(percent)),
-            Act::Mute => (s("Silenciar"), Toggle(self.muted_from.is_some()), None),
-            Act::VolumeMenu => (s("Volumen"), Menu(self.vol_open), Some(percent)),
+            Act::Volume => (s(tr("Volume", "Volumen")), Slider, Some(percent)),
+            Act::Mute => (s(tr("Mute", "Silenciar")), Toggle(self.muted_from.is_some()), None),
+            Act::VolumeMenu => (s(tr("Volume", "Volumen")), Menu(self.vol_open), Some(percent)),
             Act::Player(i) => {
-                let Some(pl) = self.players.as_ref().and_then(|l| l.get(i)) else { return (s("Reproductor"), Button, None) };
+                let Some(pl) = self.players.as_ref().and_then(|l| l.get(i)) else { return (s(tr("Player", "Reproductor")), Button, None) };
                 let (title, sub) = pl.lines();
                 let mut name = format!("{title}, {sub}");
                 if self.controls_player(&pl.id) {
-                    name += if pl.paused { ", en control" } else { ", en control, reproduciendo" };
+                    name += if pl.paused { tr(", in control", ", en control") } else { tr(", in control, playing", ", en control, reproduciendo") };
                 }
                 (name, Button, None)
             }
-            Act::Back => (s("Volver"), Button, None),
-            Act::Settings => (s("Ajustes"), Button, None),
+            Act::Back => (s(tr("Back", "Volver")), Button, None),
+            Act::Settings => (s(tr("Settings", "Ajustes")), Button, None),
             Act::Theme(i) => {
-                let name = ["Tema del sistema", "Tema claro", "Tema oscuro", "Tema negro"][i.min(3) as usize];
+                let name = [tr("System theme", "Tema del sistema"), tr("Light theme", "Tema claro"), tr("Dark theme", "Tema oscuro"), tr("Black theme", "Tema negro")][i.min(3) as usize];
                 (s(name), Choice(self.flags.theme == i), None)
             }
             Act::Accent(i) => {
-                const NAMES: [&str; 6] = ["morado", "azul", "turquesa", "verde", "naranja", "rosa"];
-                (format!("Color {}", NAMES.get(i).unwrap_or(&"otro")), Choice(self.flags.accent == i), None)
+                let names = [tr("purple", "morado"), tr("blue", "azul"), tr("teal", "turquesa"), tr("green", "verde"), tr("orange", "naranja"), tr("pink", "rosa")];
+                (format!("Color: {}", names.get(i).unwrap_or(&tr("other", "otro"))), Choice(self.flags.accent == i), None)
             }
-            Act::CoverColour => (s("Color de portada"), Toggle(self.flags.cover_colour), None),
-            Act::Glass => (s("Cristal"), Toggle(self.flags.glass), None),
-            Act::BandText => (s("T\u{ed}tulo de la canci\u{f3}n"), Toggle(self.flags.band_text), None),
-            Act::Startup => (s("Iniciar con Windows"), Toggle(self.flags.startup), None),
-            Act::Quit => (s("Salir"), Button, None),
+            Act::CoverColour => (s(tr("Cover color", "Color de portada")), Toggle(self.flags.cover_colour), None),
+            Act::Glass => (s(tr("Glass", "Cristal")), Toggle(self.flags.glass), None),
+            Act::BandText => (s(tr("Song title", "T\u{ed}tulo de la canci\u{f3}n")), Toggle(self.flags.band_text), None),
+            Act::Startup => (s(tr("Start with Windows", "Iniciar con Windows")), Toggle(self.flags.startup), None),
+            Act::Quit => (s(tr("Quit", "Salir")), Button, None),
         }
     }
 
@@ -541,7 +544,7 @@ impl Ui {
     /// What the flyout is called for a screen reader.
     pub fn accessible_name(&self) -> &'static str {
         match self.view {
-            View::Settings => "Ajustes de Aux Universal",
+            View::Settings => tr("Aux Universal settings", "Ajustes de Aux Universal"),
             View::Main => "Aux Universal",
         }
     }
@@ -552,15 +555,15 @@ impl Ui {
             return Some(t.clone());
         }
         match self.status {
-            Status::Ready => (self.view == View::Main && self.players.as_ref().is_some_and(|l| l.is_empty())).then(|| EMPTY.to_string()),
-            Status::Starting => Some("Iniciando".into()),
+            Status::Ready => (self.view == View::Main && self.players.as_ref().is_some_and(|l| l.is_empty())).then(|| empty().to_string()),
+            Status::Starting => Some(tr("Starting", "Iniciando").into()),
             Status::Failed => Some(self.failure()),
         }
     }
 
     /// Why the engine can't work.
     fn failure(&self) -> String {
-        if self.status_msg.is_empty() { "No se pudo acceder a los controles multimedia de Windows.".to_string() } else { self.status_msg.clone() }
+        if self.status_msg.is_empty() { tr("Couldn't reach Windows' media controls.", "No se pudo acceder a los controles multimedia de Windows.").to_string() } else { self.status_msg.clone() }
     }
 
     /// Whether (x, y) is outside the volume pop-up and its speaker button, so a click there
@@ -778,13 +781,13 @@ impl Ui {
         let bottom = self.viewport;
         match self.view {
             View::Settings => {
-                self.header_back(p, t, "Ajustes");
+                self.header_back(p, t, tr("Settings", "Ajustes"));
                 self.header_line(p, t);
                 self.settings(p, t, top, bottom);
             }
             View::Main => {
                 let dock = (bottom - DOCK).max(top);
-                self.header_main(p, t, "Reproductores");
+                self.header_main(p, t, tr("Players", "Reproductores"));
                 self.header_line(p, t);
                 let mut list_top = top;
                 if self.status == Status::Failed {
@@ -870,7 +873,7 @@ impl Ui {
         self.button(p, t, gear, Act::Settings, true);
         p.icon(Icon::Sliders, ROW_END - ICON / 2.0, HEADER / 2.0, ICON, if self.hot(Act::Settings) { t.text } else { t.muted });
         if self.status == Status::Starting {
-            let word = "Conectando";
+            let word = tr("Connecting", "Conectando");
             let w = p.g.measure(word, Font::Small, 200.0).0.ceil();
             let right = gear.left - 8.0;
             p.text(word, Font::Small, rect(right - w, 0.0, w + 2.0, HEADER), t.muted, Align::Left, true);
@@ -892,7 +895,7 @@ impl Ui {
     /// Why the engine stopped, with Retry, above the list. Returns its height.
     fn banner(&mut self, p: &Paint, t: &Theme, top: f32) -> f32 {
         let msg = self.failure();
-        let w = Self::outlined_w(p, "Reintentar");
+        let w = Self::outlined_w(p, tr("Retry", "Reintentar"));
         let tw = WIDTH - INSET * 2.0 - 8.0 - 6.0 - w - 8.0;
         let th = p.g.measure(&msg, Font::Small, tw).1.ceil();
         let h = (th + 20.0).max(ROW);
@@ -905,7 +908,7 @@ impl Ui {
         }
         p.text(&msg, Font::Small, rect(r.left + 8.0, r.top + (h - th) / 2.0, tw, th + 2.0), t.text, Align::Left, false);
         let b = rect(r.right - 6.0 - w, r.top + (h - 28.0) / 2.0, w, 28.0);
-        self.outlined(p, t, b, "Reintentar", Font::Label, Act::Retry);
+        self.outlined(p, t, b, tr("Retry", "Reintentar"), Font::Label, Act::Retry);
         h
     }
 
@@ -944,7 +947,7 @@ impl Ui {
             return;
         };
         if n == 0 {
-            self.note(p, t, EMPTY, top);
+            self.note(p, t, empty(), top);
             return;
         }
         let clip = rect(0.0, top, WIDTH, self.list_height);
@@ -1059,7 +1062,7 @@ impl Ui {
             }
         }
         let (title, sub) = if !live {
-            ("Nada sonando".to_string(), String::new())
+            (tr("Nothing playing", "Nada sonando").to_string(), String::new())
         } else if self.now.name.is_empty() {
             let name = self.players.iter().flatten().find(|pl| pl.id == self.now.ctx).map(|pl| pl.name.clone());
             (name.unwrap_or_default(), self.now.artists.clone())
@@ -1186,8 +1189,8 @@ impl Ui {
         let label = |s: &str, y: f32, w: f32| p.text(s, Font::Body, rect(EDGE, y, w, ROW_H), t.text, Align::Left, true);
 
         // Theme: the four words, the chosen one on a soft pill; no boxed track.
-        label("Tema", y, 100.0);
-        let names = ["Sistema", "Claro", "Oscuro", "Negro"];
+        label(tr("Theme", "Tema"), y, 100.0);
+        let names = [tr("System", "Sistema"), tr("Light", "Claro"), tr("Dark", "Oscuro"), tr("Black", "Negro")];
         let widths: Vec<f32> = names.iter().map(|n| p.g.measure(n, Font::Label, 100.0).0.ceil() + 16.0).collect();
         // The last word ends on the margin; its pill, like every hover fill, reaches 8 past it.
         const GAP: f32 = 4.0;
@@ -1233,7 +1236,7 @@ impl Ui {
             tick_box(p, t, ROW_END, y + ROW_H / 2.0, on, ui.hot(act));
             ui.add(row, act);
         };
-        for (text, act, on) in [("Color de portada", Act::CoverColour, self.flags.cover_colour), ("Cristal", Act::Glass, self.flags.glass)] {
+        for (text, act, on) in [(tr("Cover color", "Color de portada"), Act::CoverColour, self.flags.cover_colour), (tr("Glass", "Cristal"), Act::Glass, self.flags.glass)] {
             tick_row(self, y, text, act, on);
             y += ROW_H;
         }
@@ -1244,8 +1247,8 @@ impl Ui {
 
         let ticks = [
             // The song's title on the taskbar widget.
-            ("T\u{ed}tulo de la canci\u{f3}n", Act::BandText, self.flags.band_text),
-            ("Iniciar con Windows", Act::Startup, self.flags.startup),
+            (tr("Song title", "T\u{ed}tulo de la canci\u{f3}n"), Act::BandText, self.flags.band_text),
+            (tr("Start with Windows", "Iniciar con Windows"), Act::Startup, self.flags.startup),
         ];
         for (text, act, on) in ticks {
             tick_row(self, y, text, act, on);
@@ -1257,13 +1260,13 @@ impl Ui {
         self.foot(p, t, fy - 1.0);
         let version = concat!("Aux Universal ", env!("CARGO_PKG_VERSION"));
         p.text(version, Font::Small, rect(EDGE, fy, ROW_END - EDGE, HEADER), t.faint, Align::Left, true);
-        let qw = 8.0 + ICON + 6.0 + p.g.measure("Salir", Font::Label, 100.0).0.ceil() + 8.0;
+        let qw = 8.0 + ICON + 6.0 + p.g.measure(tr("Quit", "Salir"), Font::Label, 100.0).0.ceil() + 8.0;
         let quit = rect(ROW_END + 8.0 - qw, fy + (HEADER - 28.0) / 2.0, qw, 28.0);
         self.wash(p, t, quit, Act::Quit);
         // Quiet until under the pointer.
         let ink = if self.hot(Act::Quit) { t.text } else { t.muted };
         p.icon(Icon::Power, quit.left + 8.0 + ICON / 2.0, fy + HEADER / 2.0, ICON, ink);
-        p.text("Salir", Font::Label, rect(quit.left + 30.0, quit.top, qw - 30.0 - 8.0 + 2.0, 28.0), ink, Align::Left, true);
+        p.text(tr("Quit", "Salir"), Font::Label, rect(quit.left + 30.0, quit.top, qw - 30.0 - 8.0 + 2.0, 28.0), ink, Align::Left, true);
         self.add(quit, Act::Quit);
     }
 }

@@ -24,6 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, Tr
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::{self, rect, Align, Font, Gfx, Icon, Paint, Rgb, Surface};
+use crate::look::tr;
 use crate::panel::Playing;
 
 pub const CLASS: PCWSTR = w!("AuxUniversalBand");
@@ -90,7 +91,7 @@ pub struct Shown {
 /// What to show for the player's state; `player` is the controlled program's name.
 pub fn shown(now: &Playing, player: &str) -> Shown {
     if !now.active {
-        return Shown { title: "Nada sonando".to_string(), ..Shown::default() };
+        return Shown { title: tr("Nothing playing", "Nada sonando").to_string(), ..Shown::default() };
     }
     let title = if now.name.is_empty() { player } else { &now.name }.to_string();
     let sub = if now.artists.is_empty() { player } else { &now.artists }.to_string();
@@ -534,17 +535,17 @@ impl Band {
         let cw = self.size.0 as f32 / self.scale - MARGIN * 2.0;
         let open = match self.mode {
             Mode::Song if now.artists.is_empty() => format!("Aux Universal, {}", shown.title),
-            Mode::Song => format!("Aux Universal, {} de {}", shown.title, now.artists),
+            Mode::Song => format!("Aux Universal, {} {} {}", shown.title, tr("by", "de"), now.artists),
             Mode::Idle => format!("Aux Universal, {}", shown.title),
         };
         let mut all = vec![(Hit::Open, open, 0.0)];
         if self.mode == Mode::Song {
             all.extend(buttons(cw).map(|(hit, left)| {
                 let name = match hit {
-                    Hit::Prev => "Anterior",
-                    Hit::Next => "Siguiente",
-                    _ if now.paused => "Reproducir",
-                    _ => "Pausar",
+                    Hit::Prev => tr("Previous", "Anterior"),
+                    Hit::Next => tr("Next", "Siguiente"),
+                    _ if now.paused => tr("Play", "Reproducir"),
+                    _ => tr("Pause", "Pausar"),
                 };
                 (hit, name.to_string(), left)
             }));
