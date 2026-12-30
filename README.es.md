@@ -4,7 +4,7 @@
 
 ![Tu música, en la barra de tareas: el panel abierto y el reproductor en la barra](docs/images/promo-barra.png)
 
-**[Descargar la última versión](https://github.com/brunooyb/Aux-Universal/releases/latest/download/Aux-Universal.exe)** · Windows 11 · Gratis y de código abierto
+**[Descargar la última versión](https://github.com/brunooyb/Aux-Universal/releases/latest)** · Windows 11 · Gratis y de código abierto
 
 Un reproductor pequeño en la barra de tareas de Windows 11 que controla **cualquier reproductor**: Spotify, Spotifast,
 BitChord, el navegador y todo lo que aparezca en los controles multimedia de Windows.
